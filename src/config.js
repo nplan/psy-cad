@@ -1,0 +1,58 @@
+// =====================================================================================
+//  CONFIG — defaults < embedded JSON (#pcbviz-config) < localStorage < URL params
+// =====================================================================================
+export const MODES = ['Cruise', 'Stack', 'Kaleido', 'Tunnel', 'Overdrive']
+export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
+
+export const PALETTES = {
+  neon:      {topA: '#ff1744', topB: '#ff2bd6', botA: '#2546ff', botB: '#00e5ff', inA: '#7c3cff', inB: '#00b8a0', pad: '#ff4fd8', via: '#ff8a1f', silk: '#a8dcff', edge: '#19e3ff'},
+  synthwave: {topA: '#ff2a6d', topB: '#ff00c8', botA: '#7b2cff', botB: '#05d9e8', inA: '#b000c5', inB: '#3d1bff', pad: '#ffd319', via: '#ff9e00', silk: '#f7c6ff', edge: '#05d9e8'},
+  ice:       {topA: '#00d5ff', topB: '#7df9ff', botA: '#2a5cff', botB: '#6f2cff', inA: '#1b3a9a', inB: '#00ffd0', pad: '#ffffff', via: '#ff8a1f', silk: '#cfefff', edge: '#9ff6ff'},
+  infrared:  {topA: '#ff1a1a', topB: '#ff5a00', botA: '#a1003f', botB: '#ff0080', inA: '#5a0030', inB: '#ff3d00', pad: '#ffc400', via: '#ffe08a', silk: '#ffb3b3', edge: '#ff4d4d'},
+  acid:      {topA: '#2bff88', topB: '#00ffd5', botA: '#ff00a0', botB: '#8a00ff', inA: '#004dff', inB: '#ff00ff', pad: '#eaff00', via: '#ff8a1f', silk: '#d5ffe8', edge: '#00ffd5'},
+  gerber:    {topA: '#ffffff', topB: '#d0d8ff', botA: '#5a6cff', botB: '#8aa0ff', inA: '#3a4060', inB: '#5d6a8a', pad: '#ffffff', via: '#ff7a1a', silk: '#bbbbbb', edge: '#ffffff'},
+}
+
+export const DEFAULTS = {
+  palette: 'neon',
+  mode: 1,                 // 1-based starting mode
+  modes: [1, 2, 3, 4, 5],  // modes visited by auto-cycle, in order
+  modeDuration: 36,        // seconds per mode
+  transition: 3.5,         // cross-fade seconds
+  autoCycle: true,
+  boardCycle: true,
+  boardDuration: 150,      // seconds per bundled board
+  board: 0,                // index into the board list (or id string)
+  intensity: 1.0, trails: 1.0, bloom: 1.0, glitch: 1.0, pulseSpeed: 1.0, separation: 1.0, flicker: 1.0, grain: 1.0,
+  layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
+  textureRes: 3072,        // long side of each layer texture in px (2048 / 3072 / 4096)
+  ambientBpm: 84,          // idle pulse tempo when nothing is playing
+  tempoPrior: 120,         // centre of the tempo detector's preference curve
+  showHints: true,
+}
+
+const LS_KEY = 'pcbviz.v2'
+const num = v => { const n = parseFloat(v); return isFinite(n) ? n : undefined }
+
+export function loadConfig() {
+  let cfg = structuredClone(DEFAULTS)
+  const merge = (src) => { if (!src) return; for (const k in src) { if (k === 'layers') Object.assign(cfg.layers, src.layers); else cfg[k] = src[k] } }
+  try { const el = document.getElementById('pcbviz-config'); if (el && el.textContent.trim()) merge(JSON.parse(el.textContent)) } catch (e) { console.warn('bad embedded config', e) }
+  const Q = new URLSearchParams(location.search)
+  if (Q.get('reset') !== '1') { try { merge(JSON.parse(localStorage.getItem(LS_KEY) || 'null')) } catch (e) {} }
+  const map = {palette: 'palette', dur: 'modeDuration', bdur: 'boardDuration', intensity: 'intensity', trails: 'trails', bloom: 'bloom',
+    glitch: 'glitch', sep: 'separation', pulse: 'pulseSpeed', flicker: 'flicker', res: 'textureRes', grain: 'grain', abpm: 'ambientBpm', trans: 'transition'}
+  for (const [p, k] of Object.entries(map)) if (Q.has(p)) cfg[k] = p === 'palette' ? Q.get(p) : num(Q.get(p)) ?? cfg[k]
+  if (Q.has('mode')) cfg.mode = num(Q.get('mode')) || 1
+  if (Q.has('board')) cfg.board = isNaN(+Q.get('board')) ? Q.get('board') : +Q.get('board')
+  if (Q.get('auto') === '0') cfg.autoCycle = false
+  if (Q.get('boards') === '0') cfg.boardCycle = false
+  if (Q.has('modes')) cfg.modes = Q.get('modes').split(',').map(Number).filter(n => n >= 1 && n <= 5)
+  if (Q.has('layers')) { const on = Q.get('layers').split(','); for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k) }
+  if (!PALETTES[cfg.palette]) cfg.palette = 'neon'
+  if (!cfg.modes || !cfg.modes.length) cfg.modes = [1, 2, 3, 4, 5]
+  return cfg
+}
+export function saveConfig(cfg) { try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)) } catch (e) {} }
+export function clearSavedConfig() { try { localStorage.removeItem(LS_KEY) } catch (e) {} }
+export const hex3 = h => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255] }

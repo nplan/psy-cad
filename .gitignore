@@ -1,0 +1,12 @@
+# Installed build tools
+tools/node_modules/
+
+# Large capture artifacts (regenerate with tools/video.js and tools/shots.js)
+preview.mp4
+preview-small.mp4
+shots/
+
+# Local / OS
+.DS_Store
+.wrangler/
+*.log
