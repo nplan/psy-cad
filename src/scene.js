@@ -82,7 +82,7 @@ export class Scene {
         else if (v.length === 3) gl.uniform3fv(loc, v)
         else if (v.length === 4) gl.uniform4fv(loc, v)
       }
-      gl.uniform1f(u.uAspect, L.aspect); gl.uniform2fv(u.uFieldTexel, L.fieldTexel)
+      gl.uniform1f(u.uAspect, L.aspect); if (u.uFieldTexel) gl.uniform2fv(u.uFieldTexel, L.fieldTexel)
       ;['uC0', 'uC1', 'uC2', 'uC3', 'uC4', 'uF', 'uN'].forEach((n, i) => this.bind(u[n], i, L.tex[i]))
       this.bind(u.uPrev, 7, src.t)
     })

@@ -1,7 +1,7 @@
 // =====================================================================================
 //  CONFIG — defaults < embedded JSON (#pcbviz-config) < localStorage < URL params
 // =====================================================================================
-export const MODES = ['Cruise', 'Stack', 'Kaleido', 'Tunnel', 'Overdrive']
+export const MODES = ['Cruise', 'Stack', 'Peel', 'Trace', 'Sweep']
 export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
 
 export const PALETTES = {
@@ -17,16 +17,16 @@ export const DEFAULTS = {
   palette: 'neon',
   mode: 1,                 // 1-based starting mode
   modes: [1, 2, 3, 4, 5],  // modes visited by auto-cycle, in order
-  modeDuration: 36,        // seconds per mode
-  transition: 3.5,         // cross-fade seconds
-  autoCycle: true,
-  boardCycle: true,
-  boardDuration: 150,      // seconds per bundled board
+  modeDuration: 72,        // seconds per mode
+  transition: 2.8,         // cross-fade seconds
+  autoCycle: false,
+  boardCycle: false,
+  boardDuration: 180,      // seconds per bundled board
   board: 0,                // index into the board list (or id string)
-  intensity: 1.0, trails: 1.0, bloom: 1.0, glitch: 1.0, pulseSpeed: 1.0, separation: 1.0, flicker: 1.0, grain: 1.0,
+  intensity: 0.78, trails: 0.42, bloom: 0.58, glitch: 0.15, pulseSpeed: 0.85, separation: 0.7, flicker: 0.2, grain: 0.75,
   layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   textureRes: 3072,        // long side of each layer texture in px (2048 / 3072 / 4096)
-  ambientBpm: 84,          // idle pulse tempo when nothing is playing
+  ambientBpm: 84,          // scales the faint drift while nothing is playing (no beat pulse)
   tempoPrior: 120,         // centre of the tempo detector's preference curve
   showHints: true,
 }
@@ -46,8 +46,10 @@ export function loadConfig() {
   if (Q.has('mode')) cfg.mode = num(Q.get('mode')) || 1
   if (Q.has('board')) cfg.board = isNaN(+Q.get('board')) ? Q.get('board') : +Q.get('board')
   if (Q.get('auto') === '0') cfg.autoCycle = false
+  if (Q.get('auto') === '1') cfg.autoCycle = true
   if (Q.get('boards') === '0') cfg.boardCycle = false
-  if (Q.has('modes')) cfg.modes = Q.get('modes').split(',').map(Number).filter(n => n >= 1 && n <= 5)
+  if (Q.get('boards') === '1') cfg.boardCycle = true
+  if (Q.has('modes')) cfg.modes = Q.get('modes').split(',').map(Number).filter(n => n >= 1 && n <= MODES.length)
   if (Q.has('layers')) { const on = Q.get('layers').split(','); for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k) }
   if (!PALETTES[cfg.palette]) cfg.palette = 'neon'
   if (!cfg.modes || !cfg.modes.length) cfg.modes = [1, 2, 3, 4, 5]

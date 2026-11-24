@@ -22,8 +22,8 @@
   #keys{position:absolute;left:22px;top:40px;opacity:.36;font-size:10px;line-height:1.7;max-width:60vw}
   #status{position:absolute;right:22px;top:20px;text-align:right;opacity:.78;line-height:1.6}
   #modeName{color:#ff4fd8}
-  #beatdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#ff2a6d;box-shadow:0 0 8px #ff2a6d;margin-left:8px;vertical-align:middle}
   #boardInfo{opacity:.55;font-size:10px}
+  #modes{display:inline-flex;gap:4px;align-items:center}
   #credit{position:absolute;left:22px;bottom:26px;max-width:28vw;opacity:.35;font-size:9px;letter-spacing:.1em;text-transform:none}
   #bar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:4px;align-items:center;
        padding:6px;border-radius:12px;background:rgba(8,10,18,.55);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
@@ -67,22 +67,19 @@
 <canvas id="c"></canvas>
 <div id="ui">
   <div id="brand"><b>Psy-CAD</b> · <span>GERBER</span></div>
-  <div id="keys">F fullscreen · H hide · 1–5 modes · A auto · N/B next/prev board · C board cycle · P settings · O load Gerbers · U audio file · M mic · T tab · I ambient · G glitch · space play/pause</div>
-  <div id="status"><div><span id="src">AMBIENT</span><span id="beatdot"></span></div><div id="modeName">CRUISE</div><div id="boardName"></div><div id="boardInfo"></div></div>
+  <div id="keys">Drop a Gerber zip · Mic / Tab / File · 1–5 modes · F fullscreen</div>
+  <div id="status"><div><span id="src">SILENT</span></div><div id="modeName">CRUISE</div><div id="boardName"></div><div id="boardInfo"></div></div>
   <div id="credit"></div>
   <div id="bar">
-    <button id="bGerber" title="Load Gerbers: a .zip or several files (O) — or drag &amp; drop">Gerbers</button>
-    <button id="bPrev" title="Previous board (Shift+B)">◂</button><button id="bNext" title="Next board (N)">▸</button>
-    <div class="sep"></div>
-    <button id="bAudio" title="Play an audio file (U)">File</button>
     <button id="bMic" title="Microphone / line-in (M)">Mic</button>
     <button id="bTab" title="Capture tab / system audio (T)">Tab</button>
-    <button id="bAmb" class="on" title="Ambient pulse when nothing is playing (I)">Ambient</button>
+    <button id="bAudio" title="Play an audio file (U)">File</button>
     <div class="sep"></div>
-    <button data-m="0">1 Cruise</button><button data-m="1">2 Stack</button><button data-m="2">3 Kaleido</button><button data-m="3">4 Tunnel</button><button data-m="4">5 Overdrive</button>
-    <button id="bAuto" title="Auto-cycle modes (A)">Auto</button>
+    <button id="bGerber" title="Load Gerbers: a .zip or several files (O) — or drag and drop">Gerbers</button>
     <div class="sep"></div>
-    <button id="bSet" title="Settings (P)">⚙</button><button id="bFs" title="Fullscreen (F)">⛶</button>
+    <span id="modes"></span>
+    <div class="sep"></div>
+    <button id="bFs" title="Fullscreen (F)">⛶</button>
   </div>
   <div id="toast"></div>
 </div>
@@ -90,6 +87,7 @@
 <div id="drop">DROP A GERBER .ZIP, FILES OR A FOLDER<br>— OR AN AUDIO FILE —</div>
 <div id="panel">
   <button id="bClosePanel">✕</button>
+  <p class="hint">Dev panel. Press P or add ?dev=1. Esc closes it. Nothing here is on the main bar.</p>
   <h3>BOARD</h3>
   <label><span>Board</span><select id="selBoard"></select></label>
   <label><span>Cycle boards</span><input type="checkbox" id="cBoards"></label>

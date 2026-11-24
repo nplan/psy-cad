@@ -17,14 +17,13 @@ window.addEventListener('error', e => errors.push(String(e.message)))
 
 const cfg = loadConfig()
 const audio = new AudioEngine(cfg)
-const MP = [ // per-mode look: feedback decay / zoom / rotation, chroma, exposure, travel speed
-  {decay: .42, zoom: .000, rot: .0000, chroma: .30, exp: 1.4, speed: 1.0},
-  {decay: .50, zoom: .000, rot: .0000, chroma: .40, exp: 1.5, speed: 1.0},
-  {decay: .66, zoom: .003, rot: .0012, chroma: .70, exp: 1.5, speed: 1.0},
-  {decay: .76, zoom: .003, rot: .0020, chroma: .85, exp: 1.5, speed: 1.6},
-  {decay: .78, zoom: .005, rot: -.004, chroma: 1.3, exp: 1.35, speed: 2.3},
+const MP = [ // feedback decay, chroma, exposure. Zoom/rotation stay at 0 so trails do not smear the CAD.
+  {decay: .36, zoom: 0, rot: 0, chroma: .28, exp: 1.32, speed: .28},
+  {decay: .30, zoom: 0, rot: 0, chroma: .32, exp: 1.38, speed: .18},
+  {decay: .26, zoom: 0, rot: 0, chroma: .22, exp: 1.28, speed: .16},
+  {decay: .32, zoom: 0, rot: 0, chroma: .26, exp: 1.36, speed: .14},
+  {decay: .28, zoom: 0, rot: 0, chroma: .24, exp: 1.3, speed: .2},
 ]
-const SEGS = [6, 8, 10, 12]
 
 // ---------------------------------------------------------------- toast / UI helpers
 let toastT = 0
@@ -77,20 +76,23 @@ function guessName(list) {
 }
 
 // ---------------------------------------------------------------- state
+const MODE_N = () => MODES.length
 const S = {
-  t: 0, tv: 0, travel: 0, hue: 0, modeA: clamp(cfg.mode - 1, 0, 4), modeB: 0, fade: 0, segA: 8, segB: 8, modeT: 0,
-  focus: [1, .5], focusTarget: [1, .5], zoomView: .4, viewRot: 0, sep: 1, par: [0, 0], yaw: .6, glitch: 0,
-  boardFade: 0, boardFadeTarget: 1, boardT: 0, lastBeat: 0, beatsSinceFocus: 0,
+  t: 0, tv: 0, travel: 0, hue: 0, modeA: clamp(cfg.mode - 1, 0, MODES.length - 1), modeB: 0, fade: 0, modeT: 0,
+  focus: [1, .5], focusTarget: [1, .5], zoomView: .78, viewRot: 0, sep: .4, par: [0, 0], yaw: .4, glitch: 0,
+  boardFade: 0, boardFadeTarget: 1, boardT: 0, beatsSinceFocus: 0, peelClock: 0, sweep: 0.5,
+  peelActive: 0, peelAmt: 0, reveal: 0,
 }
 S.modeB = S.modeA
 
 function setMode(m, user) {
-  m = ((m % 5) + 5) % 5
+  const n = MODE_N()
+  m = ((m % n) + n) % n
   if (user && cfg.autoCycle) { cfg.autoCycle = false; syncPanel(); toast('Auto-cycle off (A to resume)', 1800) }
   if (m === S.modeB && S.fade > 0) return
   if (m === S.modeA && S.fade === 0) return
-  if (S.fade > 0) { S.modeA = S.modeB; S.segA = S.segB }
-  S.modeB = m; S.segB = SEGS[Math.floor(hash(S.t + m) * 4)]; S.fade = 1e-4; S.modeT = 0
+  if (S.fade > 0) S.modeA = S.modeB
+  S.modeB = m; S.fade = 1e-4; S.modeT = 0
   updateModeUI()
 }
 function nextAutoMode() {
@@ -110,30 +112,67 @@ function pickFocus(snap) {
   if (snap) S.focus = [...S.focusTarget]
 }
 
+function smoothstep(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t) }
+function peelLayers() {
+  if (!board) return [0]
+  const types = new Set(board.layers.filter(l => l.type !== 'ignore').map(l => l.type))
+  const inner = Math.min(3, board.bd.info.inner || 0)
+  const list = []
+  if (types.has('top-copper') || types.has('top-silk')) list.push(0)
+  if (inner >= 1) list.push(1)
+  if (inner >= 2) list.push(2)
+  if (inner >= 3) list.push(3)
+  if (types.has('bottom-copper') || types.has('bottom-silk')) list.push(4)
+  return list.length ? list : [0]
+}
+function advancePeel(dt, drive) {
+  const layers = peelLayers()
+  const rate = (0.045 + 0.16 * drive) * ((cfg.ambientBpm || 84) / 84)
+  S.peelClock += dt * rate
+  const pos = S.peelClock % layers.length
+  const li = Math.floor(pos)
+  const fr = pos - li
+  S.peelActive = layers[li]
+  const motion = smoothstep(0.58, 0.78, fr) * (1 - smoothstep(0.9, 1, fr))
+  S.peelAmt = motion * (0.12 + 0.88 * drive)
+  S.reveal = (0.18 + 0.82 * drive) * (fr < 0.1 ? fr / 0.1 : 1)
+}
+
 function update(dt, audioDt = dt) {
   S.t += dt; S.modeT += dt; S.boardT += dt; S.frames = (S.frames || 0) + 1
   const a = audio.update(audioDt)
+  const drive = a.drive
   const g = cfg.glitch
-  const odBurst = (S.modeA === 4 || S.modeB === 4) && hash(Math.floor(S.t * 4)) > .84 ? .45 : 0
-  const target = Math.max(a.glitch, odBurst, S.manualGlitch > 0 ? 1 : 0) * g
+  const target = Math.max(a.glitch, S.manualGlitch > 0 ? 1 : 0) * g * drive
   S.manualGlitch = Math.max(0, (S.manualGlitch || 0) - dt)
-  S.glitch += (target - S.glitch) * clamp(dt * (target > S.glitch ? 12 : 3), 0, 1)
-  S.tv += dt * (.8 + .5 * a.energy)
+  S.glitch += (target - S.glitch) * clamp(dt * (target > S.glitch ? 8 : 2), 0, 1)
+  S.tv += dt * (0.07 + 0.93 * drive)
   const f = S.fade, mA = MP[S.modeA], mB = MP[S.modeB]
-  S.travel += dt * lerp(mA.speed, mB.speed, f) * (.18 + .35 * a.bass + .35 * a.kick) * (.6 + .6 * a.energy)
-  S.hue += dt * (.05 + .08 * a.mid)
-  if (a.beat) { S.beatsSinceFocus++; if (S.beatsSinceFocus > 7 + (hash(S.t) * 9 | 0)) { S.beatsSinceFocus = 0; pickFocus(false) } }
-  const fk = clamp(dt * (.25 + .4 * a.energy), 0, 1)
-  S.focus[0] += (S.focusTarget[0] - S.focus[0]) * fk; S.focus[1] += (S.focusTarget[1] - S.focus[1]) * fk
-  // cruise zoom: long slow breaths between close-up routing and the whole board
-  const breathe = .5 + .5 * Math.sin(S.t * Math.PI * 2 / 28 - 1.2)
-  S.zoomView = lerp(.28, 1.05, breathe * breathe) * (1 - .06 * a.bass)
-  S.viewRot = .25 * Math.sin(S.t * .031)
-  S.sep = cfg.separation * (.35 + .65 * a.energy + .6 * a.kick)
-  S.par = [Math.cos(S.t * .21) * .02 * cfg.separation, Math.sin(S.t * .17) * .02 * cfg.separation]
-  S.yaw += dt * (.07 + .1 * a.energy)
+  S.travel += dt * lerp(mA.speed, mB.speed, f) * (0.05 + 0.55 * drive * (0.35 + a.bass))
+  S.hue += dt * (0.012 + 0.05 * drive * (0.3 + a.mid))
+  const touring = S.modeA === 0 || S.modeA === 4
+  if (a.beat && drive > 0.5 && touring) {
+    S.beatsSinceFocus++
+    if (S.beatsSinceFocus > 16 + (hash(S.t) * 10 | 0)) { S.beatsSinceFocus = 0; pickFocus(false) }
+  }
+  const fk = clamp(dt * (0.035 + 0.28 * drive * (0.3 + a.energy)), 0, 1)
+  S.focus[0] += (S.focusTarget[0] - S.focus[0]) * fk
+  S.focus[1] += (S.focusTarget[1] - S.focus[1]) * fk
+  const breathe = .5 + .5 * Math.sin(S.t * Math.PI * 2 / 64)
+  const quietZ = 1.12
+  const musicZ = lerp(0.62, 1.02, breathe * breathe)
+  const zTarget = lerp(quietZ, musicZ, drive) * (1 - 0.02 * a.bass)
+  S.zoomView += (zTarget - S.zoomView) * (1 - Math.exp(-dt / 0.9))
+  S.viewRot = 0.018 * Math.sin(S.t * 0.022) + drive * 0.05 * Math.sin(S.t * 0.045)
+  S.sep = cfg.separation * (0.22 + 0.78 * drive * (0.4 + 0.35 * a.energy + 0.2 * a.kick))
+  const parAmp = 0.006 * cfg.separation * (0.2 + 0.8 * drive)
+  S.par = [Math.cos(S.t * 0.06) * parAmp, Math.sin(S.t * 0.045) * parAmp]
+  const drift = (cfg.ambientBpm || 84) / 84
+  S.yaw += dt * (0.012 * drift + 0.055 * drive * (0.35 + a.energy))
+  S.sweep += dt * (0.01 * drift + 0.045 * drive)
+  advancePeel(dt, drive)
   S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 1.2 : 4), 0, 1)
-  if (S.fade > 0) { S.fade += dt / cfg.transition; if (S.fade >= 1) { S.modeA = S.modeB; S.segA = S.segB; S.fade = 0 } }
+  if (S.fade > 0) { S.fade += dt / cfg.transition; if (S.fade >= 1) { S.modeA = S.modeB; S.fade = 0 } }
   if (cfg.autoCycle && S.fade === 0 && S.modeT > cfg.modeDuration) nextAutoMode()
   if (cfg.boardCycle && boards.length > 1 && !loading && S.boardT > cfg.boardDuration && !CAPTURE) activateBoard(boardIdx + 1)
   return a
@@ -150,19 +189,42 @@ function render(a) {
   if (!board) return
   const f = S.fade, mA = MP[S.modeA], mB = MP[S.modeB], mix = k => lerp(mA[k], mB[k], f)
   const L = cfg.layers, A = board.bd.aspect
+  const drive = a.drive
+  const traceW = (S.modeA === 3 ? 1 - f : 0) + (S.modeB === 3 ? f : 0)
+  const tri = S.sweep % 2
+  const ping = tri < 1 ? tri : 2 - tri
+  const Aspan = board.bd.aspect
+  const calm = 1 - drive
+  const fx = clamp(S.focus[0], Aspan * 0.2, Aspan * 0.8)
+  const fy = clamp(S.focus[1], 0.22, 0.78)
+  const driftAmp = 0.004 + 0.01 * drive
+  const pit = lerp(0.36, 0.66, drive) + 0.03 * Math.sin(S.t * 0.035) * drive
+  const dist = lerp(1.38, 1.18, drive) * Math.max(1, A * 0.9)
   const U = {
     uTime: S.tv, uBeat: a.beatPhase, uBeatN: a.beatCount, uBass: a.bass, uMid: a.mid, uHigh: a.high, uKick: a.kick, uEnergy: a.energy,
-    uGlitch: S.glitch, uTravel: S.travel, uFade: f, uSegA: S.segA, uSegB: S.segB, uModeA: S.modeA, uModeB: S.modeB,
-    uDecay: Math.min(.95, mix('decay') * cfg.trails) * (1 - .1 * a.kick), uZoom: mix('zoom') * (1 + 2.5 * a.bass), uRot: mix('rot') * (1 + a.mid),
-    uHue: S.hue, uZoomView: S.zoomView, uViewRot: S.viewRot, uSep: S.sep, uIntensity: cfg.intensity, uBoardFade: S.boardFade,
-    uNetProb: .03 + .1 * a.energy + .17 * a.kick, uPulse: cfg.pulseSpeed, uTunnelK: .21, uFlicker: cfg.flicker * (.3 + .7 * a.high),
-    uFocus: S.focus, uPar: S.par, uFillLod: Math.max(1, Math.log2(board.bd.W / board.bd.info.widthMm * 1.1)),
+    uGlitch: S.glitch, uTravel: S.travel, uFade: f, uModeA: S.modeA, uModeB: S.modeB,
+    uDecay: Math.min(.92, mix('decay') * cfg.trails), uZoom: 0, uRot: 0,
+    uHue: S.hue, uZoomView: S.zoomView, uViewRot: S.viewRot, uSep: S.sep,
+    uIntensity: cfg.intensity * (0.84 + 0.16 * drive), uBoardFade: S.boardFade,
+    uNetProb: (traceW > 0.5 ? 0.1 : 0.025) * drive + 0.1 * a.kick,
+    uPulse: cfg.pulseSpeed * (0.3 + 0.7 * drive),
+    uFlicker: cfg.flicker * drive * (0.15 + 0.85 * a.high),
+    uDrive: drive, uTrace: traceW, uPeel: S.peelAmt, uActive: S.peelActive, uReveal: S.reveal, uSweep: ping,
+    uInners: Math.min(3, board.bd.info.inner || 0),
+    uFocus: [lerp(fx, Aspan * 0.5, calm * 0.92) + Math.cos(S.t * 0.04) * driftAmp, lerp(fy, 0.5, calm * 0.92) + Math.sin(S.t * 0.033) * driftAmp * 0.7],
+    uPar: S.par, uFillLod: Math.max(1, Math.log2(board.bd.W / board.bd.info.widthMm * 1.1)),
     uShow0: [+L.top, +L.bottom, +L.inner, +L.silk], uShow1: [+L.drill, +L.outline, +L.pours, +L.pads],
     uCTopA: pal.topA, uCTopB: pal.topB, uCBotA: pal.botA, uCBotB: pal.botB, uCInA: pal.inA, uCInB: pal.inB,
     uCPad: pal.pad, uCVia: pal.via, uCSilk: pal.silk, uCEdge: pal.edge,
-    uCam: [S.yaw, .62 + .28 * Math.sin(S.t * .05), (1.0 + .25 * Math.sin(S.t * .07)) * Math.max(1, A * .8)],
+    uCam: [S.yaw, pit, dist],
   }
-  scene.render(U, {uChroma: mix('chroma') * (1 + a.kick), uExposure: mix('exp'), uTime: S.t, uGlitch: S.glitch, uKick: a.kick, uBloom: cfg.bloom, uGrain: cfg.grain})
+  scene.render(U, {
+    uChroma: mix('chroma') * (1 + 0.2 * a.kick),
+    uExposure: mix('exp'),
+    uTime: S.t, uGlitch: S.glitch, uKick: a.kick,
+    uBloom: cfg.bloom * (0.75 + 0.25 * drive),
+    uGrain: cfg.grain * (1 + 0.3 * (1 - drive)),
+  })
 }
 
 // ---------------------------------------------------------------- resolution / loop
@@ -186,17 +248,15 @@ function frame(now) {
 }
 let hudT = 0
 function hud(a) {
-  if ((hudT += 1) % 10) return
-  const src = audio.label + (a.bpm ? ` · ${Math.round(a.bpm)} BPM` : audio.kind === 'ambient' ? ` · ${cfg.ambientBpm} BPM PULSE` : ' · LISTENING')
-  $('src').textContent = src
-  $('beatdot').style.opacity = (.25 + .75 * Math.exp(-a.beatPhase * 5)).toFixed(2)
+  if ((hudT += 1) % 12) return
+  const el = $('src'); if (!el) return
+  el.textContent = audio.label + (a.bpm ? ` · ${Math.round(a.bpm)} BPM` : '')
 }
 
 // ---------------------------------------------------------------- UI
 function updateModeUI() {
   document.querySelectorAll('[data-m]').forEach(b => b.classList.toggle('on', +b.dataset.m === S.modeB))
-  $('modeName').textContent = MODES[S.modeB].toUpperCase()
-  $('bAuto').classList.toggle('on', cfg.autoCycle)
+  const name = $('modeName'); if (name) name.textContent = MODES[S.modeB].toUpperCase()
 }
 function updateBoardUI() {
   if (!board) return
@@ -206,7 +266,7 @@ function updateBoardUI() {
   $('credit').textContent = board.credit + (board.licence ? ' · ' + board.licence : '')
   $('selBoard').innerHTML = boards.map((b, k) => `<option value="${k}" ${k === boardIdx ? 'selected' : ''}>${b.name}</option>`).join('')
 }
-function setSrcUI(kind) { for (const [id, k] of [['bAudio', 'file'], ['bMic', 'mic'], ['bTab', 'tab'], ['bAmb', 'ambient']]) $(id).classList.toggle('on', k === kind) }
+function setSrcUI(kind) { for (const [id, k] of [['bAudio', 'file'], ['bMic', 'mic'], ['bTab', 'tab']]) { const el = $(id); if (el) el.classList.toggle('on', k === kind) } }
 audio.onChange = (kind) => setSrcUI(kind)
 
 async function startStream(kind) { try { await audio.useStream(kind); toast(kind === 'mic' ? 'Listening to the microphone' : 'Capturing tab audio') } catch (e) { toast(e.message || String(e), 5000) } }
@@ -221,7 +281,7 @@ function syncPanel() {
   for (const k of LAYER_KEYS) $('l_' + k).checked = !!cfg.layers[k]
   $('cAuto').checked = cfg.autoCycle; $('cBoards').checked = cfg.boardCycle
   $('selRes').value = String(cfg.textureRes)
-  for (let m = 1; m <= 5; m++) $('m_' + m).checked = cfg.modes.includes(m)
+  for (let m = 1; m <= MODES.length; m++) $('m_' + m).checked = cfg.modes.includes(m)
   updateModeUI()
 }
 function buildPanel() {
@@ -231,11 +291,13 @@ function buildPanel() {
     `<label><span>${k.replace(/([A-Z])/g, ' $1')}</span><input type="range" id="r_${k}" min="${a}" max="${b}" step="${s}"><em id="v_${k}"></em></label>`).join('')
   $('layerChecks').innerHTML = LAYER_KEYS.map(k => `<label class="chk"><input type="checkbox" id="l_${k}">${k}</label>`).join('')
   $('modeChecks').innerHTML = MODES.map((m, i) => `<label class="chk"><input type="checkbox" id="m_${i + 1}">${i + 1} ${m}</label>`).join('')
+  const modes = $('modes')
+  if (modes) modes.innerHTML = MODES.map((name, i) => `<button data-m="${i}">${i + 1} ${name}</button>`).join('')
   const save = () => { saveConfig(cfg); syncPanel() }
   $('selPalette').onchange = e => { cfg.palette = e.target.value; palette(); save() }
   for (const k in ranges) $('r_' + k).oninput = e => { cfg[k] = +e.target.value; save() }
   for (const k of LAYER_KEYS) $('l_' + k).onchange = e => { cfg.layers[k] = e.target.checked; save() }
-  for (let m = 1; m <= 5; m++) $('m_' + m).onchange = () => { cfg.modes = [1, 2, 3, 4, 5].filter(n => $('m_' + n).checked); if (!cfg.modes.length) cfg.modes = [S.modeB + 1]; save() }
+  for (let m = 1; m <= MODES.length; m++) $('m_' + m).onchange = () => { cfg.modes = []; for (let n = 1; n <= MODES.length; n++) if ($('m_' + n).checked) cfg.modes.push(n); if (!cfg.modes.length) cfg.modes = [S.modeB + 1]; save() }
   $('cAuto').onchange = e => { cfg.autoCycle = e.target.checked; S.modeT = 0; save() }
   $('cBoards').onchange = e => { cfg.boardCycle = e.target.checked; S.boardT = 0; save() }
   $('selRes').onchange = e => { cfg.textureRes = +e.target.value; save(); activateBoard(boardIdx) }
@@ -269,7 +331,7 @@ function wire() {
     const k = e.key.toLowerCase()
     if (k === 'f') fullscreen()
     else if (k === 'h') document.body.classList.toggle('hidden')
-    else if (k >= '1' && k <= '5') setMode(+k - 1, true)
+    else if (k >= '1' && k <= String(MODES.length) && k.length === 1) setMode(+k - 1, true)
     else if (k === 'a') { cfg.autoCycle = !cfg.autoCycle; S.modeT = 0; syncPanel(); toast(cfg.autoCycle ? 'Auto-cycle modes on' : 'Auto-cycle modes off', 1500) }
     else if (k === 'c') { cfg.boardCycle = !cfg.boardCycle; S.boardT = 0; syncPanel(); toast(cfg.boardCycle ? 'Board cycle on' : 'Board cycle off', 1500) }
     else if (k === 'n' || (k === 'b' && !e.shiftKey)) activateBoard(boardIdx + 1)
@@ -279,7 +341,7 @@ function wire() {
     else if (k === 'u') openAudio()
     else if (k === 'm') startStream('mic')
     else if (k === 't') startStream('tab')
-    else if (k === 'i') audio.useAmbient()
+    else if (k === 'i') { audio.useAmbient(); toast('Audio off', 1200) }
     else if (k === 'g') S.manualGlitch = .6
     else if (k === ' ') { e.preventDefault(); audio.togglePlay() }
     else if (k === 'escape') togglePanel(false)
@@ -287,10 +349,8 @@ function wire() {
     poke()
   })
   $('bGerber').onclick = openGerbers; $('bAudio').onclick = openAudio
-  $('bMic').onclick = () => startStream('mic'); $('bTab').onclick = () => startStream('tab'); $('bAmb').onclick = () => audio.useAmbient()
-  $('bAuto').onclick = () => { cfg.autoCycle = !cfg.autoCycle; S.modeT = 0; syncPanel() }
-  $('bPrev').onclick = () => activateBoard(boardIdx - 1); $('bNext').onclick = () => activateBoard(boardIdx + 1)
-  $('bFs').onclick = fullscreen; $('bSet').onclick = () => togglePanel()
+  $('bMic').onclick = () => startStream('mic'); $('bTab').onclick = () => startStream('tab')
+  $('bFs').onclick = fullscreen
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(+b.dataset.m, true))
   $('fAudio').onchange = e => { const f = e.target.files[0]; if (f) { audio.useFile(f); toast('Playing ' + f.name) } e.target.value = '' }
   $('fGerber').onchange = async e => { const list = [...e.target.files]; e.target.value = ''; if (!list.length) return
@@ -310,7 +370,8 @@ function wire() {
   })
   addEventListener('resize', resize)
   if (Q.get('ui') === '0') document.body.classList.add('hidden')
-  if (!cfg.showHints) $('keys').style.display = 'none'
+  if (!cfg.showHints && $('keys')) $('keys').style.display = 'none'
+  if (Q.get('dev') === '1' || Q.get('panel') === '1') togglePanel(true)
 }
 async function dropFiles(dt) {
   const items = [...(dt.items || [])].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean)
@@ -329,9 +390,17 @@ async function dropFiles(dt) {
 window.__viz = {
   ready: false, errors, state: S, cfg,
   step(dt = 1 / 30) { const a = update(dt); render(a) },
-  setMode(m, now) { setMode(m, true); if (now) { S.modeA = S.modeB; S.segA = S.segB; S.fade = 0 } },
+  setMode(m, now) { setMode(m, true); if (now) { S.modeA = S.modeB; S.fade = 0 } },
   async setBoard(i) { await activateBoard(i, {fast: true}) },
-  audio: () => ({...audio.out, label: audio.label, kind: audio.kind}),
+  audio: () => ({
+    ...audio.out, label: audio.label, kind: audio.kind,
+    mediaTime: audio.el ? audio.el.currentTime : null,
+    ctxTime: audio.ctx ? audio.ctx.currentTime : null,
+    outputLatency: audio.ctx ? (audio.ctx.outputLatency || 0) : null,
+    baseLatency: audio.ctx ? (audio.ctx.baseLatency || 0) : null,
+    visualDelay: audio.visualDelay(),
+  }),
+  engine: audio,
   boards: () => boards.map(b => b.name), board: () => board && {name: board.name, info: board.bd.info},
 }
 
