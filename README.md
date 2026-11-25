@@ -12,31 +12,28 @@ Needs WebGL2 (any recent Chrome / Edge / Firefox / Safari 15+). Chrome or Edge i
 ## What it does
 Real RS-274X Gerbers + Excellon drill files are parsed and plotted in the browser (tracespace parser/plotter, bundled),
 then every layer is rasterised into its own mask channel (top / bottom / inner copper split into tracks, pads and pour
-contours, silkscreen, drills, outline). Connected copper on each layer is traced into nets with a geodesic distance
-field, so signal pulses run along real tracks and whole nets light up on beats. Large copper pours are hollowed into
-glowing rims so the routing stays readable. Everything is recoloured with a neon palette and run through bloom,
-a light colour fringe, and a short feedback trail that stays registered to the drawing.
+contours, silkscreen, drills, outline). Connected copper is traced into nets with a geodesic distance field.
 
-### Modes (keys 1–5)
-Every mode keeps the real Gerber geometry. Motion is only a rigid move of a layer or the camera: translate, rotate, uniform scale, pan and zoom. Colour, glow, opacity and trace highlights do the rest. There is no bend, ripple, kaleidoscope or tunnel warp.
+This branch is a visualization exploration. The picture is one calm crop of the routing: the board is zoomed in past its outline, so the drawing fills the frame and you never see the whole board sitting in a margin. Motion is only a rigid pan of that crop, or a rigid slide between layers. There is no warp, and there is no strobe, flash, or glitch. The end-user bar does not switch looks.
 
-1. **Cruise** – flat top view, a slow drift over the densest routing. Zoom breathes gently once music is playing. Layers take a small rigid parallax.
-2. **Stack** – exploded view: each copper and silk layer is its own rigid plane, orbiting slowly.
-3. **Peel** – the whole board, orthographic. One layer at a time brightens and slides straight off (a peel / reveal), then the next. Drills and the outline stay put.
-4. **Trace** – the whole board, held so the drawing stays readable. Pulses run along the real nets and light up on beats.
-5. **Sweep** – a slow camera pass across the board with a soft highlight band on the copper under it.
+### Concepts (`?concept=1..5`, or the dev panel)
+Each concept is a different way through the same rules. The dev panel can retune crop, motion, layer separation, intensity, bloom and grain. Keys `1–5` only work while that panel is open.
 
-Auto-cycle is off until you turn it on (`A`, or the dev panel).
+1. **Dusk** – warm copper and a dusty teal under-layer. The crop pans slowly, and the speed stays locked to the tempo. The bass warms the copper.
+2. **Ember** – the crop stays put, on a dark green field. One real net is picked out, and a soft glow walks along it with the beat, then hands off to another net.
+3. **Strata** – the crop stays put. Top, inner and bottom copper are three muted inks on rigidly offset layers. Their balance breathes over eight beats; bass leans on the lower layers, mids on the top.
+4. **Lamp** – a slightly wider detail. A broad soft lamp circles the frame once every eight bars. Outside the lamp the routing stays visible, only cooler and dimmer. The bass widens the lamp a little.
+5. **Sodium** – amber, almost one colour. The crop scrolls vertically at a tempo-locked speed, under a soft horizontal band that swells with the mids and the bass.
 
 ### Controls
-The bar is the audio source (mic, tab, file), Gerbers, the mode, and fullscreen. Drop a `.zip`, loose Gerbers, or a folder anywhere on the page.
+The bar is the audio source (mic, tab, file), Gerbers, and fullscreen. Drop a `.zip`, loose Gerbers, or a folder anywhere on the page.
 
-`F` fullscreen · `H` hide UI · `1–5` modes · `O` load Gerbers · `U` audio file · `M` mic · `T` tab · `Space` play/pause file · `I` stop audio.
-`N` / `Shift+B` next / previous board · `A` auto-cycle modes · `C` board auto-cycle · `G` a rare colour flash.
+`F` fullscreen · `H` hide UI · `O` load Gerbers · `U` audio file · `M` mic · `T` tab · `Space` play/pause file · `I` stop audio.
+`N` / `Shift+B` next / previous board · `C` board auto-cycle · `P` dev panel.
 The bar fades after 2.6 s without mouse movement.
 
 ### Dev panel
-The tuning panel (palette, intensity, trails, bloom, layers, texture size, board cycle, layer assignment, copy-config) is unchanged, and it is not on the bar.
+The tuning panel (concept, crop, motion, separation, intensity, bloom, grain, layers, texture size, board cycle, layer assignment, copy-config) is not on the bar.
 
 - Press `P` (Esc closes it).
 - Or open `?dev=1` (also `?panel=1`).
@@ -52,10 +49,9 @@ Loaded boards join the board list (board auto-cycle pauses; `C` resumes).
 
 ### Config
 Precedence: defaults < the JSON block `<script id="pcbviz-config">` at the top of `index.html` < settings saved by the panel (localStorage) < URL params.
-Keys: `palette` (neon, synthwave, ice, infrared, acid, gerber), `mode`, `modes` (auto-cycle list), `modeDuration`, `transition`,
-`autoCycle`, `boardCycle`, `boardDuration`, `board`, `intensity`, `trails`, `bloom`, `glitch`, `pulseSpeed`, `separation`, `flicker`, `grain`,
+Keys include `concept` (1–5), `zoom`, `board`, `intensity`, `bloom`, `pulseSpeed` (motion), `separation`, `grain`,
 `layers` {top,bottom,inner,silk,drill,outline,pours,pads}, `textureRes` (2048/3072/4096), `ambientBpm`, `tempoPrior`, `showHints`.
-URL params: `?palette=ice&mode=4&board=cynthion&dur=20&bdur=300&intensity=1.2&trails=.8&bloom=1.3&glitch=0&sep=2&pulse=1.5&layers=top,bottom,drill,outline&res=4096&auto=0&boards=0&ui=0&dev=1&reset=1`.
+URL params: `?concept=2&board=cynthion&zoom=0.18&intensity=1&bloom=0.2&pulse=1&sep=1&layers=top,bottom,inner,silk,drill&res=3072&ui=0&dev=1&reset=1`.
 `auto=1` / `boards=1` turn the cycles on. `dev=1` opens the dev panel.
 The panel's *Copy config JSON* gives a block you can paste into `#pcbviz-config`.
 
@@ -66,16 +62,16 @@ Analysis is not tied to the frame rate. An AudioWorklet on the audio thread post
 
 - Bass / mid / high come from a filter bank. The envelope attacks in about 5 ms and releases over about 120 ms, so transients are not smoothed late.
 - Onsets are spectral flux: the positive change in those band log-energies, plus a 256-point Hann FFT (hop 256, ~5 ms) whose positive magnitude change is added in. A median threshold over the recent flux adapts to the track. If the worklet cannot start, the same onset path runs from an `AnalyserNode` (`fftSize` 1024, `smoothingTimeConstant` 0) on a 10 ms timer.
-- Tempo is an autocorrelation of about 7 s of that flux (62–185 BPM, soft preference around `tempoPrior`, default 120). Once it locks, beat phase is predicted from the onset times, so a flash can land on the beat instead of waiting for that hit's detection.
-- **File playback** is compensated with `baseLatency + outputLatency`. The frame reads the analysis from that far in the past, which is when the speakers are playing the sample the graph already saw. A few milliseconds of frame lead puts the flash on the screen for that moment. **Mic and tab are not delayed**: those streams are captures of sound that already happened, and holding them back would only add lag.
-- Silence, a paused file, or a near-silent input eases the picture down. There is no standby beat. What remains is a faint grain shimmer and a very slow camera drift (`ambientBpm` only scales that drift). Music eases back in over roughly half a second.
+- Tempo is an autocorrelation of about 7 s of that flux (62–185 BPM, soft preference around `tempoPrior`, default 120). Once it locks, beat phase is predicted from the onset times, so anything following the beat can land on the hit instead of waiting for that hit's detection.
+- **File playback** is compensated with `baseLatency + outputLatency`. The frame reads the analysis from that far in the past, which is when the speakers are playing the sample the graph already saw. A few milliseconds of frame lead puts the picture on the beat for that moment. **Mic and tab are not delayed**: those streams are captures of sound that already happened, and holding them back would only add lag.
+- Silence, a paused file, or a near-silent input holds the crop still. There is no standby beat. Music eases back in over roughly half a second, and once a tempo locks, the pan, the glow, the breath, the lamp and the scroll follow that clock.
 
 ## Files
 - `index.html` – the whole app, self-contained.
-- `src/` – sources: `gerber.js` (loader: unzip, identify, parse, plot, rasterise, net tracing), `scene.js` + `shaders.js` (WebGL2 scene/effects), `audio.js` (analysis, onset + tempo), `config.js`, `main.js` (state, modes, UI), `template.html`, `build.mjs`.
+- `src/` – sources: `gerber.js` (loader: unzip, identify, parse, plot, rasterise, net tracing), `scene.js` + `shaders.js` (WebGL2 scene), `audio.js` (analysis, onset + tempo), `config.js`, `main.js` (crop, concepts, UI), `template.html`, `build.mjs`.
 - `gerbers/` – the bundled boards with their sources and licences (`gerbers/README.md`).
-- `tools/` – headless test / capture scripts (`shots.js`, `video.js`, `test-load.js`, `test-audio.js`). Run `npm i` inside `tools/` (that folder is gitignored).
-- `contact-sheet.jpg` – a stills overview of the modes. Preview videos and raw `shots/` are not in the repo (they're large; regenerate with the tools scripts).
+- `tools/` – headless test / capture scripts, including `render-concepts.cjs` (synthesises a groove and records `?concept=1..5`). Run `npm i` inside `tools/` (that folder is gitignored).
+- `contact-sheet.jpg` – an older stills sheet. Concept clips are regenerated with `tools/render-concepts.cjs` and are not committed.
 
 There is no top-level licence for Psy-CAD itself yet. Each bundled board keeps its own licence and attribution in `gerbers/`.
 

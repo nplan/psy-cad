@@ -6,7 +6,7 @@ import {VS, FS_SCENE, FS_BRIGHT, FS_BLUR, FS_COMP} from './shaders.js'
 export class Scene {
   constructor(canvas, {capture = false} = {}) {
     this.canvas = canvas
-    const gl = canvas.getContext('webgl2', {antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: capture, powerPreference: 'high-performance'})
+    const gl = canvas.getContext('webgl2', {antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance'})
     if (!gl) throw new Error('WebGL2 is not available')
     this.gl = gl
     const half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
@@ -29,13 +29,14 @@ export class Scene {
     const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS)
     for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name) }
     return {p, u} }
-  tex(w, h, data, fmt, mip = false) { const gl = this.gl, t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t)
+  tex(w, h, data, fmt, mip = false, nearest = false) { const gl = this.gl, t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t)
     const f = fmt || this.FMT
     if (data && !(data instanceof Uint8Array)) gl.texImage2D(gl.TEXTURE_2D, 0, f.i, gl.RGBA, f.t, data)
     else gl.texImage2D(gl.TEXTURE_2D, 0, f.i, w, h, 0, gl.RGBA, f.t, data || null)
     if (mip) gl.generateMipmap(gl.TEXTURE_2D)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    const filter = nearest ? gl.NEAREST : gl.LINEAR
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip && !nearest ? gl.LINEAR_MIPMAP_LINEAR : filter)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     return t }
   target(w, h) { const gl = this.gl, t = this.tex(w, h), f = gl.createFramebuffer()
@@ -48,7 +49,7 @@ export class Scene {
     if (this.L) for (const t of this.L.tex) gl.deleteTexture(t)
     const tex = bd.canvases.map(c => this.tex(c.width, c.height, c, u8, true))
     tex.push(this.tex(bd.fields.fw, bd.fields.fh, bd.fields.F, u8, true))
-    tex.push(this.tex(bd.fields.fw, bd.fields.fh, bd.fields.N, u8, false))
+    tex.push(this.tex(bd.fields.fw, bd.fields.fh, bd.fields.N, u8, false, true))
     this.L = {tex, aspect: bd.aspect, fieldTexel: [1 / bd.fields.fw, 1 / bd.fields.fh]}
   }
 
@@ -76,7 +77,7 @@ export class Scene {
       for (const k in U) {
         const loc = u[k]; if (!loc) continue
         const v = U[k]
-        if (k === 'uModeA' || k === 'uModeB') gl.uniform1i(loc, v)
+        if (k === 'uModeA' || k === 'uModeB' || k === 'uConcept') gl.uniform1i(loc, v)
         else if (typeof v === 'number') gl.uniform1f(loc, v)
         else if (v.length === 2) gl.uniform2fv(loc, v)
         else if (v.length === 3) gl.uniform3fv(loc, v)
@@ -87,7 +88,7 @@ export class Scene {
       this.bind(u.uPrev, 7, src.t)
     })
     this.cur ^= 1
-    this.pass(this.P.bright, T.b1a, u => { this.bind(u.uSrc, 0, dst.t); gl.uniform2f(u.uTexel, 1 / dst.w, 1 / dst.h); gl.uniform1f(u.uThr, .12) })
+    this.pass(this.P.bright, T.b1a, u => { this.bind(u.uSrc, 0, dst.t); gl.uniform2f(u.uTexel, 1 / dst.w, 1 / dst.h); gl.uniform1f(u.uThr, .58) })
     this.pass(this.P.blur, T.b1b, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uDir, 1 / T.b1a.w, 0) })
     this.pass(this.P.blur, T.b1a, u => { this.bind(u.uSrc, 0, T.b1b.t); gl.uniform2f(u.uDir, 0, 1 / T.b1a.h) })
     this.pass(this.P.bright, T.b2a, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uTexel, .5 / T.b1a.w, .5 / T.b1a.h); gl.uniform1f(u.uThr, 0) })

@@ -17,11 +17,11 @@
   body.idle #ui, body.hidden #ui{opacity:0}
   body.hidden #ui *{pointer-events:none!important}
   #brand{position:absolute;left:22px;top:20px;opacity:.8}
-  #brand b{color:#ff2a6d;font-weight:600}
-  #brand span{color:#3ad7ff}
+  #brand b{color:#e4c3a2;font-weight:600}
+  #brand span{color:#d7cfc4}
   #keys{position:absolute;left:22px;top:40px;opacity:.36;font-size:10px;line-height:1.7;max-width:60vw}
   #status{position:absolute;right:22px;top:20px;text-align:right;opacity:.78;line-height:1.6}
-  #modeName{color:#ff4fd8}
+  #conceptName{color:#e7d3c0}
   #boardInfo{opacity:.55;font-size:10px}
   #modes{display:inline-flex;gap:4px;align-items:center}
   #credit{position:absolute;left:22px;bottom:26px;max-width:28vw;opacity:.35;font-size:9px;letter-spacing:.1em;text-transform:none}
@@ -30,7 +30,7 @@
        border:1px solid rgba(120,160,255,.14);box-shadow:0 0 30px rgba(60,0,120,.25);pointer-events:auto;white-space:nowrap}
   #bar button{all:unset;white-space:nowrap;cursor:pointer;padding:7px 9px;border-radius:8px;color:rgba(200,225,255,.78);transition:all .2s}
   #bar button:hover{background:rgba(80,120,255,.14);color:#fff}
-  #bar button.on{color:#fff;background:linear-gradient(90deg,rgba(255,40,110,.28),rgba(40,190,255,.28));box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+  #bar button.on{color:#fff;background:rgba(180,150,110,.28);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
   #bar .sep{width:1px;height:18px;background:rgba(140,170,255,.18);margin:0 3px}
   #toast{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);padding:8px 14px;border-radius:8px;text-transform:none;letter-spacing:.06em;
          background:rgba(10,12,22,.78);border:1px solid rgba(255,60,140,.25);opacity:0;transition:opacity .4s;white-space:nowrap}
@@ -45,11 +45,11 @@
          background:rgba(6,8,16,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-left:1px solid rgba(120,160,255,.15);
          font:500 11px/1.4 ui-monospace,Menlo,monospace;color:rgba(205,228,255,.86);letter-spacing:.06em;overflow:auto;padding:18px 18px 40px;box-sizing:border-box}
   body.panel #panel{transform:none}
-  #panel h3{font-size:10px;letter-spacing:.25em;color:#ff4fd8;margin:18px 0 8px;font-weight:600}
+  #panel h3{font-size:10px;letter-spacing:.25em;color:#e4c3a2;margin:18px 0 8px;font-weight:600}
   #panel label{display:flex;align-items:center;gap:8px;margin:5px 0;text-transform:capitalize}
   #panel label span{width:120px;flex:none;opacity:.8}
   #panel label em{width:42px;text-align:right;font-style:normal;opacity:.6}
-  #panel input[type=range]{flex:1;accent-color:#ff2a6d}
+  #panel input[type=range]{flex:1;accent-color:#c4a574}
   #panel select{background:#0b0f1e;color:#cfe6ff;border:1px solid rgba(120,160,255,.25);border-radius:6px;padding:4px 6px;font:inherit;max-width:100%}
   #panel .chk{display:inline-flex;width:46%;text-transform:capitalize}
   #panel button{all:unset;cursor:pointer;padding:6px 10px;margin:4px 6px 0 0;border-radius:7px;border:1px solid rgba(120,160,255,.25)}
@@ -67,8 +67,8 @@
 <canvas id="c"></canvas>
 <div id="ui">
   <div id="brand"><b>Psy-CAD</b> · <span>GERBER</span></div>
-  <div id="keys">Drop a Gerber zip · Mic / Tab / File · 1–5 modes · F fullscreen</div>
-  <div id="status"><div><span id="src">SILENT</span></div><div id="modeName">CRUISE</div><div id="boardName"></div><div id="boardInfo"></div></div>
+  <div id="keys">Drop a Gerber zip · Mic / Tab / File · F fullscreen · P dev panel</div>
+  <div id="status"><div><span id="src">SILENT</span></div><div id="conceptName">DUSK</div><div id="boardName"></div><div id="boardInfo"></div></div>
   <div id="credit"></div>
   <div id="bar">
     <button id="bMic" title="Microphone / line-in (M)">Mic</button>
@@ -76,8 +76,6 @@
     <button id="bAudio" title="Play an audio file (U)">File</button>
     <div class="sep"></div>
     <button id="bGerber" title="Load Gerbers: a .zip or several files (O) — or drag and drop">Gerbers</button>
-    <div class="sep"></div>
-    <span id="modes"></span>
     <div class="sep"></div>
     <button id="bFs" title="Fullscreen (F)">⛶</button>
   </div>
@@ -87,26 +85,25 @@
 <div id="drop">DROP A GERBER .ZIP, FILES OR A FOLDER<br>— OR AN AUDIO FILE —</div>
 <div id="panel">
   <button id="bClosePanel">✕</button>
-  <p class="hint">Dev panel. Press P or add ?dev=1. Esc closes it. Nothing here is on the main bar.</p>
+  <p class="hint">Dev panel. Press P or add ?dev=1. Esc closes it. The bar does not change the look.</p>
+  <h3>CONCEPT</h3>
+  <label><span>Look</span><select id="selConcept"></select></label>
+  <p class="hint" id="conceptHint"></p>
   <h3>BOARD</h3>
   <label><span>Board</span><select id="selBoard"></select></label>
   <label><span>Cycle boards</span><input type="checkbox" id="cBoards"></label>
   <label><span>Texture res</span><select id="selRes"><option>2048</option><option>3072</option><option>4096</option></select></label>
   <h3>LOOK</h3>
-  <label><span>Palette</span><select id="selPalette"></select></label>
   <div id="ranges"></div>
   <h3>LAYERS SHOWN</h3>
   <div id="layerChecks"></div>
-  <h3>MODES</h3>
-  <label><span>Auto-cycle</span><input type="checkbox" id="cAuto"></label>
-  <div id="modeChecks"></div>
   <h3>LAYER ASSIGNMENT</h3>
   <table id="layerTable"></table>
   <p class="hint">Types are detected from X2 attributes, Excellon headers and KiCad / Altium / Eagle file names. Change one to override; the board re-renders.</p>
   <h3>CONFIG</h3>
   <button id="bCopy">Copy config JSON</button><button id="bReset">Reset to defaults</button>
   <textarea id="cfgOut" readonly></textarea>
-  <p class="hint">URL params also work, e.g. <br>?palette=ice&amp;mode=4&amp;board=cynthion&amp;dur=20&amp;layers=top,bottom,drill</p>
+  <p class="hint">URL example: ?concept=2&amp;board=cynthion&amp;zoom=0.18&amp;dev=1. Keys 1–5 change the concept only while this panel is open.</p>
 </div>
 <input id="fGerber" type="file" multiple accept=".zip,.gbr,.ger,.pho,.art,.gtl,.gbl,.gto,.gbo,.gts,.gbs,.gtp,.gbp,.gko,.gm1,.gml,.gm,.g1,.g2,.g3,.g4,.g5,.g6,.g7,.g8,.gp1,.gp2,.drl,.drd,.xln,.exc,.txt,.nc,.cmp,.sol,.stc,.sts,.plc,.pls,.out,.oln">
 <input id="fAudio" type="file" accept="audio/*,video/*">

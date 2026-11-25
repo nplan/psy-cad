@@ -1,7 +1,15 @@
 // =====================================================================================
 //  CONFIG — defaults < embedded JSON (#pcbviz-config) < localStorage < URL params
 // =====================================================================================
-export const MODES = ['Cruise', 'Stack', 'Peel', 'Trace', 'Sweep']
+// One look on screen. The five concepts are an exploration, picked with ?concept= or the dev panel.
+export const CONCEPTS = [
+  {name: 'Dusk', zoom: 0.20},
+  {name: 'Ember', zoom: 0.17},
+  {name: 'Strata', zoom: 0.19},
+  {name: 'Lamp', zoom: 0.30},
+  {name: 'Sodium', zoom: 0.16},
+]
+export const MODES = CONCEPTS.map(c => c.name)
 export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
 
 export const PALETTES = {
@@ -15,15 +23,17 @@ export const PALETTES = {
 
 export const DEFAULTS = {
   palette: 'neon',
-  mode: 1,                 // 1-based starting mode
-  modes: [1, 2, 3, 4, 5],  // modes visited by auto-cycle, in order
-  modeDuration: 72,        // seconds per mode
-  transition: 2.8,         // cross-fade seconds
+  concept: 1,              // 1-based exploration look (?concept=1..5)
+  mode: 1,
+  modes: [1, 2, 3, 4, 5],
+  modeDuration: 72,
+  transition: 2.8,
   autoCycle: false,
   boardCycle: false,
   boardDuration: 180,      // seconds per bundled board
   board: 0,                // index into the board list (or id string)
-  intensity: 0.78, trails: 0.42, bloom: 0.58, glitch: 0.15, pulseSpeed: 0.85, separation: 0.7, flicker: 0.2, grain: 0.75,
+  zoom: 0,                 // 0 = that concept's own crop
+  intensity: 1, trails: 0, bloom: 0.18, glitch: 0, pulseSpeed: 1, separation: 1, flicker: 0, grain: 0.45,
   layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   textureRes: 3072,        // long side of each layer texture in px (2048 / 3072 / 4096)
   ambientBpm: 84,          // scales the faint drift while nothing is playing (no beat pulse)
@@ -41,8 +51,9 @@ export function loadConfig() {
   const Q = new URLSearchParams(location.search)
   if (Q.get('reset') !== '1') { try { merge(JSON.parse(localStorage.getItem(LS_KEY) || 'null')) } catch (e) {} }
   const map = {palette: 'palette', dur: 'modeDuration', bdur: 'boardDuration', intensity: 'intensity', trails: 'trails', bloom: 'bloom',
-    glitch: 'glitch', sep: 'separation', pulse: 'pulseSpeed', flicker: 'flicker', res: 'textureRes', grain: 'grain', abpm: 'ambientBpm', trans: 'transition'}
+    glitch: 'glitch', sep: 'separation', pulse: 'pulseSpeed', flicker: 'flicker', res: 'textureRes', grain: 'grain', abpm: 'ambientBpm', trans: 'transition', zoom: 'zoom'}
   for (const [p, k] of Object.entries(map)) if (Q.has(p)) cfg[k] = p === 'palette' ? Q.get(p) : num(Q.get(p)) ?? cfg[k]
+  if (Q.has('concept')) cfg.concept = Math.round(num(Q.get('concept')) || 1)
   if (Q.has('mode')) cfg.mode = num(Q.get('mode')) || 1
   if (Q.has('board')) cfg.board = isNaN(+Q.get('board')) ? Q.get('board') : +Q.get('board')
   if (Q.get('auto') === '0') cfg.autoCycle = false
@@ -53,6 +64,7 @@ export function loadConfig() {
   if (Q.has('layers')) { const on = Q.get('layers').split(','); for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k) }
   if (!PALETTES[cfg.palette]) cfg.palette = 'neon'
   if (!cfg.modes || !cfg.modes.length) cfg.modes = [1, 2, 3, 4, 5]
+  cfg.concept = Math.max(1, Math.min(CONCEPTS.length, cfg.concept || 1))
   return cfg
 }
 export function saveConfig(cfg) { try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)) } catch (e) {} }
