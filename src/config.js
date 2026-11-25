@@ -1,8 +1,19 @@
 // =====================================================================================
 //  CONFIG — defaults < embedded JSON (#pcbviz-config) < localStorage < URL params
 // =====================================================================================
-export const MODES = ['Cruise', 'Stack', 'Peel', 'Trace', 'Sweep']
+export const MODES = ['Currents']
 export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
+
+// Six themes. Colours are pushed a little further than the UI mock so the
+// zoomed copper reads as synthpop, not a flat print.
+export const THEMES = {
+  currents:   {name: 'Currents', sub: 'plum · coral · gold', bg: '#12081f', top: '#ff5b6a', topB: '#ff3ec8', bot: '#7a5cff', inn: '#5b3d9a', pad: '#ffc56b', silk: '#f0d8ff', via: '#ff8a5b', light: false},
+  lonerism:   {name: 'Lonerism', sub: 'deep teal · amber', bg: '#04161a', top: '#ffb03a', topB: '#ff5d7a', bot: '#2ec4b6', inn: '#147a86', pad: '#ffe08a', silk: '#d8fff6', via: '#f2a03d', light: false},
+  nightdrive: {name: 'Night Drive', sub: 'synthwave pink · cyan', bg: '#090318', top: '#ff3d8b', topB: '#ff7ae0', bot: '#22d3ee', inn: '#3b4fd0', pad: '#ffd23f', silk: '#ffd0f4', via: '#ff4d9a', light: false},
+  haze:       {name: 'Lavender Haze', sub: 'violet · rose · cream', bg: '#161028', top: '#d4b4ff', topB: '#ff8ec8', bot: '#e070b0', inn: '#7a4ea8', pad: '#fff0c8', silk: '#f6e8ff', via: '#c6a2ff', light: false},
+  acid:       {name: 'Acid Mint', sub: 'lime on forest', bg: '#03140f', top: '#c6ff4a', topB: '#5dffe0', bot: '#1ee0a0', inn: '#0d8a62', pad: '#f4ff9a', silk: '#e9ffe4', via: '#d4ff55', light: false},
+  paper:      {name: 'Sunday Paper', sub: 'cream · vermilion · ink', bg: '#efe7d6', top: '#e23b2b', topB: '#ff7a3c', bot: '#3a6ec0', inn: '#8aa4c4', pad: '#241f33', silk: '#5c5346', via: '#d9482b', light: true},
+}
 
 export const PALETTES = {
   neon:      {topA: '#ff1744', topB: '#ff2bd6', botA: '#2546ff', botB: '#00e5ff', inA: '#7c3cff', inB: '#00b8a0', pad: '#ff4fd8', via: '#ff8a1f', silk: '#a8dcff', edge: '#19e3ff'},
@@ -15,15 +26,18 @@ export const PALETTES = {
 
 export const DEFAULTS = {
   palette: 'neon',
-  mode: 1,                 // 1-based starting mode
-  modes: [1, 2, 3, 4, 5],  // modes visited by auto-cycle, in order
-  modeDuration: 72,        // seconds per mode
-  transition: 2.8,         // cross-fade seconds
+  theme: 'currents',
+  cad: 'pcb',
+  mode: 1,
+  modes: [1],
+  modeDuration: 72,
+  transition: 2.8,
   autoCycle: false,
   boardCycle: false,
-  boardDuration: 180,      // seconds per bundled board
-  board: 0,                // index into the board list (or id string)
-  intensity: 0.78, trails: 0.42, bloom: 0.58, glitch: 0.15, pulseSpeed: 0.85, separation: 0.7, flicker: 0.2, grain: 0.75,
+  boardDuration: 180,
+  board: 0,
+  zoom: 0.22,
+  intensity: 1.05, trails: 0.5, bloom: 0.85, glitch: 0, pulseSpeed: 1, separation: 0.9, flicker: 0, grain: 0.45, chroma: 0.62,
   layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   textureRes: 3072,        // long side of each layer texture in px (2048 / 3072 / 4096)
   ambientBpm: 84,          // scales the faint drift while nothing is playing (no beat pulse)
@@ -31,7 +45,7 @@ export const DEFAULTS = {
   showHints: true,
 }
 
-const LS_KEY = 'pcbviz.v2'
+const LS_KEY = 'pcbviz.v3'
 const num = v => { const n = parseFloat(v); return isFinite(n) ? n : undefined }
 
 export function loadConfig() {
@@ -40,9 +54,9 @@ export function loadConfig() {
   try { const el = document.getElementById('pcbviz-config'); if (el && el.textContent.trim()) merge(JSON.parse(el.textContent)) } catch (e) { console.warn('bad embedded config', e) }
   const Q = new URLSearchParams(location.search)
   if (Q.get('reset') !== '1') { try { merge(JSON.parse(localStorage.getItem(LS_KEY) || 'null')) } catch (e) {} }
-  const map = {palette: 'palette', dur: 'modeDuration', bdur: 'boardDuration', intensity: 'intensity', trails: 'trails', bloom: 'bloom',
-    glitch: 'glitch', sep: 'separation', pulse: 'pulseSpeed', flicker: 'flicker', res: 'textureRes', grain: 'grain', abpm: 'ambientBpm', trans: 'transition'}
-  for (const [p, k] of Object.entries(map)) if (Q.has(p)) cfg[k] = p === 'palette' ? Q.get(p) : num(Q.get(p)) ?? cfg[k]
+  const map = {palette: 'palette', theme: 'theme', dur: 'modeDuration', bdur: 'boardDuration', intensity: 'intensity', trails: 'trails', bloom: 'bloom',
+    glitch: 'glitch', sep: 'separation', pulse: 'pulseSpeed', flicker: 'flicker', res: 'textureRes', grain: 'grain', abpm: 'ambientBpm', trans: 'transition', zoom: 'zoom', chroma: 'chroma'}
+  for (const [p, k] of Object.entries(map)) if (Q.has(p)) cfg[k] = (p === 'palette' || p === 'theme') ? Q.get(p) : num(Q.get(p)) ?? cfg[k]
   if (Q.has('mode')) cfg.mode = num(Q.get('mode')) || 1
   if (Q.has('board')) cfg.board = isNaN(+Q.get('board')) ? Q.get('board') : +Q.get('board')
   if (Q.get('auto') === '0') cfg.autoCycle = false
@@ -52,7 +66,8 @@ export function loadConfig() {
   if (Q.has('modes')) cfg.modes = Q.get('modes').split(',').map(Number).filter(n => n >= 1 && n <= MODES.length)
   if (Q.has('layers')) { const on = Q.get('layers').split(','); for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k) }
   if (!PALETTES[cfg.palette]) cfg.palette = 'neon'
-  if (!cfg.modes || !cfg.modes.length) cfg.modes = [1, 2, 3, 4, 5]
+  if (!THEMES[cfg.theme]) cfg.theme = 'currents'
+  if (!cfg.modes || !cfg.modes.length) cfg.modes = [1]
   return cfg
 }
 export function saveConfig(cfg) { try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)) } catch (e) {} }

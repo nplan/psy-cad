@@ -281,7 +281,49 @@ export async function prepareBoard(layers, opts = {}, onProgress = () => {}) {
     inner: inner.length, nets, widthMm: wMm, heightMm: hMm, density: {gw, gh, data: dens},
     layers: layers.map(l => ({name: l.name, type: l.type, order: l.order, manual: l.manual})),
   }
-  return {W, H, aspect: W / H, canvases: canv, fields: {F, N, fw, fh}, info}
+  const drawing = {
+    kind: 'pcb',
+    bounds: bb.slice(),
+    layers: plotted.map(l => ({name: l.name, role: l.type, polylines: polylinesOf(l.p)})),
+  }
+  return {W, H, aspect: W / H, canvases: canv, fields: {F, N, fw, fh}, info, drawing}
+}
+
+// Flat polylines in millimetres. Arcs are sampled. This is the drawing contract other
+// loaders share; the PCB raster above is the fast path for this loader.
+function polylinesOf(p) {
+  const out = []
+  const {img, k} = p
+  if (!img || !img.children) return out
+  const pushArc = (pts, s) => {
+    const a0 = s.start[2], a1 = s.end[2]
+    const steps = Math.max(4, Math.min(16, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 8))))
+    for (let i = 1; i <= steps; i++) {
+      const a = a0 + (a1 - a0) * (i / steps)
+      pts.push((s.center[0] + Math.cos(a) * s.radius) * k, (s.center[1] + Math.sin(a) * s.radius) * k)
+    }
+  }
+  for (const n of img.children) {
+    if ((n.type === 'imagePath' || n.type === 'imageRegion') && n.segments && n.segments.length) {
+      const pts = []
+      for (const s of n.segments) {
+        if (!pts.length) pts.push(s.start[0] * k, s.start[1] * k)
+        if (s.type === 'line') pts.push(s.end[0] * k, s.end[1] * k)
+        else pushArc(pts, s)
+      }
+      if (pts.length >= 4) out.push({pts, width: Math.max(0, (n.width || 0.1) * k), fill: n.type === 'imageRegion'})
+    } else if (n.type === 'imageShape' && n.shape && n.shape.type === 'circle') {
+      const sh = n.shape
+      const pts = []
+      const steps = 10
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2
+        pts.push((sh.cx + Math.cos(a) * sh.r) * k, (sh.cy + Math.sin(a) * sh.r) * k)
+      }
+      out.push({pts, width: Math.max(0.05, sh.r * 2 * k), fill: true})
+    }
+  }
+  return out
 }
 
 const hashf = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s) }

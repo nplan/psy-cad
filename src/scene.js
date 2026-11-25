@@ -6,7 +6,7 @@ import {VS, FS_SCENE, FS_BRIGHT, FS_BLUR, FS_COMP} from './shaders.js'
 export class Scene {
   constructor(canvas, {capture = false} = {}) {
     this.canvas = canvas
-    const gl = canvas.getContext('webgl2', {antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: capture, powerPreference: 'high-performance'})
+    const gl = canvas.getContext('webgl2', {antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance'})
     if (!gl) throw new Error('WebGL2 is not available')
     this.gl = gl
     const half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
@@ -87,7 +87,7 @@ export class Scene {
       this.bind(u.uPrev, 7, src.t)
     })
     this.cur ^= 1
-    this.pass(this.P.bright, T.b1a, u => { this.bind(u.uSrc, 0, dst.t); gl.uniform2f(u.uTexel, 1 / dst.w, 1 / dst.h); gl.uniform1f(u.uThr, .12) })
+    this.pass(this.P.bright, T.b1a, u => { this.bind(u.uSrc, 0, dst.t); gl.uniform2f(u.uTexel, 1 / dst.w, 1 / dst.h); gl.uniform1f(u.uThr, post.uThr != null ? post.uThr : .48) })
     this.pass(this.P.blur, T.b1b, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uDir, 1 / T.b1a.w, 0) })
     this.pass(this.P.blur, T.b1a, u => { this.bind(u.uSrc, 0, T.b1b.t); gl.uniform2f(u.uDir, 0, 1 / T.b1a.h) })
     this.pass(this.P.bright, T.b2a, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uTexel, .5 / T.b1a.w, .5 / T.b1a.h); gl.uniform1f(u.uThr, 0) })

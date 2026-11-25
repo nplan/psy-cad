@@ -13,35 +13,23 @@ Needs WebGL2 (any recent Chrome / Edge / Firefox / Safari 15+). Chrome or Edge i
 Real RS-274X Gerbers + Excellon drill files are parsed and plotted in the browser (tracespace parser/plotter, bundled),
 then every layer is rasterised into its own mask channel (top / bottom / inner copper split into tracks, pads and pour
 contours, silkscreen, drills, outline). Connected copper on each layer is traced into nets with a geodesic distance
-field, so signal pulses run along real tracks and whole nets light up on beats. Large copper pours are hollowed into
-glowing rims so the routing stays readable. Everything is recoloured with a neon palette and run through bloom,
-a light colour fringe, and a short feedback trail that stays registered to the drawing.
+field, so a soft light can travel the real copper. The crop is coloured from the theme, with bloom and a short trail that stays registered to the drawing.
 
-### Modes (keys 1–5)
-Every mode keeps the real Gerber geometry. Motion is only a rigid move of a layer or the camera: translate, rotate, uniform scale, pan and zoom. Colour, glow, opacity and trace highlights do the rest. There is no bend, ripple, kaleidoscope or tunnel warp.
-
-1. **Cruise** – flat top view, a slow drift over the densest routing. Zoom breathes gently once music is playing. Layers take a small rigid parallax.
-2. **Stack** – exploded view: each copper and silk layer is its own rigid plane, orbiting slowly.
-3. **Peel** – the whole board, orthographic. One layer at a time brightens and slides straight off (a peel / reveal), then the next. Drills and the outline stay put.
-4. **Trace** – the whole board, held so the drawing stays readable. Pulses run along the real nets and light up on beats.
-5. **Sweep** – a slow camera pass across the board with a soft highlight band on the copper under it.
-
-Auto-cycle is off until you turn it on (`A`, or the dev panel).
+### Look
+One zoomed-in crop of the real drawing fills the frame. Colour, a soft light travelling the real nets, bloom and a trail do the motion. The camera only pans (a rigid move). There is no warp and no strobe. With no music the crop still drifts, slowly. As soon as sound is present the drift follows the tempo prior, then snaps to the detected beat grid. Each beat swells the glow and the bloom; it does not flash the picture.
 
 ### Controls
-The bar is the audio source (mic, tab, file), Gerbers, the mode, and fullscreen. Drop a `.zip`, loose Gerbers, or a folder anywhere on the page.
+A glass capsule sits at the bottom centre. It hides after a couple of seconds and comes back when the mouse moves. Hover it and it opens into three menus: Sound (Off, Mic, Tab), drawing type (only PCB board loads today; the others are registered hooks), and theme (Currents, Lonerism, Night Drive, Lavender Haze, Acid Mint, Sunday Paper).
 
-`F` fullscreen · `H` hide UI · `1–5` modes · `O` load Gerbers · `U` audio file · `M` mic · `T` tab · `Space` play/pause file · `I` stop audio.
-`N` / `Shift+B` next / previous board · `A` auto-cycle modes · `C` board auto-cycle · `G` a rare colour flash.
-The bar fades after 2.6 s without mouse movement.
+Drop Gerbers anywhere. `F` fullscreen · `H` hide UI · `O` load Gerbers · `M` mic · `T` tab · `I` sound off · `N` next board · `P` dev panel.
 
 ### Dev panel
-The tuning panel (palette, intensity, trails, bloom, layers, texture size, board cycle, layer assignment, copy-config) is unchanged, and it is not on the bar.
+The tuning panel (theme, zoom, motion, trails, bloom, fringe, grain, layers, texture size, layer assignment) is not on the capsule.
 
 - Press `P` (Esc closes it).
 - Or open `?dev=1` (also `?panel=1`).
 
-Settings still save to `localStorage` key `pcbviz.v2`.
+Settings still save to `localStorage` key `pcbviz.v3`.
 
 ### Load your own Gerbers
 Drag and drop a `.zip`, several loose files, or a whole folder onto the page – or press **Gerbers** / `O`.
@@ -55,7 +43,7 @@ Precedence: defaults < the JSON block `<script id="pcbviz-config">` at the top o
 Keys: `palette` (neon, synthwave, ice, infrared, acid, gerber), `mode`, `modes` (auto-cycle list), `modeDuration`, `transition`,
 `autoCycle`, `boardCycle`, `boardDuration`, `board`, `intensity`, `trails`, `bloom`, `glitch`, `pulseSpeed`, `separation`, `flicker`, `grain`,
 `layers` {top,bottom,inner,silk,drill,outline,pours,pads}, `textureRes` (2048/3072/4096), `ambientBpm`, `tempoPrior`, `showHints`.
-URL params: `?palette=ice&mode=4&board=cynthion&dur=20&bdur=300&intensity=1.2&trails=.8&bloom=1.3&glitch=0&sep=2&pulse=1.5&layers=top,bottom,drill,outline&res=4096&auto=0&boards=0&ui=0&dev=1&reset=1`.
+URL params: `?theme=nightdrive&board=cynthion&zoom=0.22&bloom=0.8&ui=0&dev=1&reset=1`.
 `auto=1` / `boards=1` turn the cycles on. `dev=1` opens the dev panel.
 The panel's *Copy config JSON* gives a block you can paste into `#pcbviz-config`.
 
