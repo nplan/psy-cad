@@ -236,6 +236,7 @@ export class AudioEngine {
     this.node = null
     if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null }
     if (this.el) { this.el.pause(); URL.revokeObjectURL(this.el.src); this.el = null }
+    if (this.bufSrc) { try { this.bufSrc.stop() } catch (e) {} this.bufSrc = null }
     this.hCount = 0
     this.hWrite = 0
     this.onsets = []
@@ -255,7 +256,20 @@ export class AudioEngine {
   }
 
   set(kind, label) { this.kind = kind; this.label = label; this.onChange(kind, label) }
-  useAmbient() { this.stop(); this.set('ambient', 'SILENT') }
+  useAmbient() { this.stop(); this.set('ambient', 'OFF') }
+
+  async useAudioBuffer(arrayBuffer, label = 'SYNTH') {
+    await this.ensure(); this.stop()
+    const buf = await this.ctx.decodeAudioData(arrayBuffer.slice(0))
+    const src = this.ctx.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    this.connectSource(src)
+    this.an.connect(this.ctx.destination)
+    this.bufSrc = src
+    src.start(0)
+    this.set('file', label)
+  }
 
   async useFile(file) {
     await this.ensure(); this.stop()
