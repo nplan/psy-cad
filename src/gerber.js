@@ -278,7 +278,7 @@ export async function prepareBoard(layers, opts = {}, onProgress = () => {}) {
   onProgress('ready', 1)
   const info = {
     copper: get('top-copper').length + get('bottom-copper').length + inner.length,
-    inner: inner.length, nets, widthMm: wMm, heightMm: hMm, density: {gw, gh, data: dens},
+    inner: inner.length, nets, widthMm: wMm, heightMm: hMm, hasPours: true, density: {gw, gh, data: dens},
     layers: layers.map(l => ({name: l.name, type: l.type, order: l.order, manual: l.manual})),
   }
   return {W, H, aspect: W / H, canvases: canv, fields: {F, N, fw, fh}, info}

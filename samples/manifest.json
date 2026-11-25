@@ -1,0 +1,13 @@
+[
+  {"id": "pcb", "type": "pcb", "name": "Cynthion", "board": "cynthion", "credit": "Great Scott Gadgets Cynthion · github.com/greatscottgadgets/cynthion-hardware", "licence": "CERN-OHL-P-2.0"},
+  {"id": "pcb-glasgow", "type": "pcb", "name": "Glasgow revC3", "board": "glasgow", "credit": "Glasgow Interface Explorer revC3 · github.com/GlasgowEmbedded/glasgow", "licence": "0BSD / Apache-2.0"},
+  {"id": "schematic", "type": "schematic", "name": "Cynthion power", "file": "samples/schematic/cynthion-power-supplies.kicad_sch", "credit": "Great Scott Gadgets Cynthion power supplies · github.com/greatscottgadgets/cynthion-hardware @ babfb233", "licence": "CERN-OHL-P-2.0"},
+  {"id": "schematic-usb", "type": "schematic", "name": "Cynthion USB PHY", "file": "samples/schematic/cynthion-usb-phy.kicad_sch", "credit": "Great Scott Gadgets Cynthion USB PHY · github.com/greatscottgadgets/cynthion-hardware @ babfb233", "licence": "CERN-OHL-P-2.0"},
+  {"id": "chip", "type": "chip", "name": "R2R comparator", "file": "samples/chip/tt_um_armohamed_r2rvc.gds", "credit": "Ahmed Reda SKY130 comparator · github.com/Ahmed-Reda-SILO/tt_um_armohamed_r2rvc @ ef8a165", "licence": "Apache-2.0"},
+  {"id": "chip-osc", "type": "chip", "name": "Tetrahedral oscillator", "file": "samples/chip/tt_um_tetrahedral_oscillator.gds", "credit": "ROMERUU tetrahedral oscillator · github.com/ROMERUU-dev/ttsky-tetrahedral-oscillator @ 26d83dd", "licence": "Apache-2.0"},
+  {"id": "mechanical", "type": "mechanical", "name": "Handwheel assembly", "file": "samples/mechanical/handwheel-assembly.dxf", "credit": "Innerscene handwheel assembly drawing · innerscene.com/tools/library/drawings/handwheel-with-revolving-handle-assembly-drawing-a3-160-mm-s-86ddff96", "licence": "CC0-1.0"},
+  {"id": "floorplan", "type": "floorplan", "name": "Multiplex cinema", "file": "samples/floorplan/cinema-multiplex.dxf", "credit": "Innerscene multiplex cinema plan · innerscene.com/tools/library/drawings/cinema-plan-1-200-multiplex-4-screens-2f55de28", "licence": "CC0-1.0"},
+  {"id": "floorplan-house", "type": "floorplan", "name": "Modern house", "file": "samples/floorplan/modern-house.dxf", "credit": "Innerscene modern house plans · innerscene.com/tools/library/drawings/modern-house-14-x-10-m-ground-and-first-floor-plans-1-100-3a2ca76f", "licence": "CC0-1.0"},
+  {"id": "topo", "type": "topo", "name": "Mount Rainier contours", "file": "samples/topo/mount-rainier-contours.geojson", "credit": "60 m contours of Mount Rainier derived from USGS 3DEP Elevation (public domain)", "licence": "CC0-1.0"},
+  {"id": "csv", "type": "csv", "name": "Spectrum waterfall", "file": "samples/csv/spectrum-waterfall.csv", "credit": "Original synthetic spectrum table written for Psy-CAD", "licence": "CC0-1.0"}
+]

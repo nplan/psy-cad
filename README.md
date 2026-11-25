@@ -1,63 +1,48 @@
 # Psy-CAD
 
-A purely-for-fun weekend project with a psychedelic, synthpop vibe: drop a CAD drawing onto the page, turn up some music, and watch it dance — built for engineers in a flow state.
-
-Gerber / PCB is the first supported format. Mechanical drawings and floor plans are ideas for later, not in this build.
+A browser music visualizer for CAD drawings with a futuristic, psychedelic neon look: pick a bundled drawing or drop your own CAD file onto the page, turn on microphone or tab audio, and watch it react on the beat.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev).
 
-Double-click `index.html`. Works offline from `file://` (everything, including four real boards, is embedded; ~3 MB).
-Needs WebGL2 (any recent Chrome / Edge / Firefox / Safari 15+). Chrome or Edge is needed for tab-audio capture.
+Double-click `index.html`. Works offline from `file://` (everything — code, four real PCB Gerber boards, and bundled CAD samples for all 7 drawing types — is embedded in a single ~4 MB file). Needs WebGL2 (recent Chrome, Edge, Firefox, or Safari 15+). Chrome or Edge is needed for tab-audio capture.
 
-## What it does
-Real RS-274X Gerbers + Excellon drill files are parsed and plotted in the browser (tracespace parser/plotter, bundled),
-then every layer is rasterised into its own mask channel (top / bottom / inner copper split into tracks, pads and pour
-contours, silkscreen, drills, outline). Connected copper on each layer is traced into nets with a geodesic distance
-field, so signal pulses run along real tracks and whole nets light up on beats. Large copper pours are hollowed into
-glowing rims so the routing stays readable. Everything is recoloured with a neon palette and run through a
-feedback / bloom / chroma / glitch pipeline.
+## What's in Psy-CAD v2
 
-### Modes (keys 1–5, auto-cycle with A)
-1. **Cruise** – flat top view drifting over the board, seeking out the densest routing; zoom breathes from close-up to the whole board; layers parallax apart with the music.
-2. **Stack** – exploded 3-D view: every copper/silk layer is its own floating plane, orbiting.
-3. **Kaleido** – kaleidoscopic folds of the board.
-4. **Tunnel** – conformal log-polar tunnel built from the tiled board, infinite depth.
-5. **Overdrive** – tunnel + kaleido + Kali fractal + layer separation, with glitch bursts.
+- **One unified, fully tunable visualization** — merges the best of Cruise, Stack, Peel, Trace, and Sweep into a single rigid-transform renderer where every aspect is a live knob: zoom (default zoomed in so the drawing fills the screen), camera drift & pan, 3D stack tilt & orbit, layer stacking & parallax offset, rigid layer peel & isolation, geodesic trace pulses, beat net flashes, pad sparkle, sweep highlight band, trails, bloom, glitch, flicker, colour fringe, per-band audio reactivity, beat response, and idle motion. Rigid transforms only — never warps or bends the geometry.
+- **6 original neon palettes** — `Neon`, `Synthwave`, `Ice`, `Infrared`, `Acid`, and `Gerber`.
+- **7 CAD drawing types** — powered by `src/cad/` with bundled samples (`samples/SAMPLES.md`) and drag-and-drop / file import:
+  - **PCB board** (Gerber RS-274X + Excellon drill: Cynthion, Glasgow revC3, Jetson Baseboard, Arduino Uno)
+  - **PCB schematic** (KiCad `.kicad_sch`)
+  - **Chip layout** (GDSII `.gds`)
+  - **Mechanical** (ASCII `.dxf`)
+  - **Floor plan** (ASCII `.dxf`)
+  - **Topo map** (GeoJSON contours `.geojson`)
+  - **Data CSV** (`.csv` / `.tsv` contour + scope-trace plate)
+- **Liquid-glass dock UI** — three floating liquid-glass pills at bottom center (**Sound**: Off / Mic / Tab, **CAD type**, **Theme**) plus a floating **Fullscreen** button. Auto-hides when idle and glides back on mouse move.
+- **AudioWorklet audio-clock sync** — 128-sample hop analysis on the audio thread with 3-band filter bank, 256-point FFT spectral flux, adaptive median onset detection, and tempo-locked beat phase prediction.
+- **Dev tuning panel (`P` or `?dev=1`)** — every knob grouped and labelled with live updates, live audio band meters, **named presets** (save, load, rename, delete in `localStorage`), and **JSON export/import** (copy to clipboard, download `.json`, paste or load `.json`).
 
-### Controls
-`F` fullscreen · `H` hide UI · `1–5` modes · `A` auto-cycle modes · `N` / `Shift+B` next / previous board · `C` board auto-cycle ·
-`P` settings panel · `O` load Gerbers · `U` audio file · `M` mic / line-in · `T` tab audio · `I` ambient · `G` glitch burst · `Space` play/pause file.
-The UI fades after 2.6 s without mouse movement.
+## Controls
 
-### Load your own Gerbers
-Drag and drop a `.zip`, several loose files, or a whole folder onto the page – or press **Gerbers** / `O`.
-Layer types are detected in this order: Gerber X2 `TF.FileFunction` attributes, Excellon headers, then KiCad / Altium /
-Eagle filenames (`-F_Cu.gbr`, `.GTL/.GBL/.G1../.GTO/.GTS/.GKO/.GM1/.DRL/.TXT`, `.cmp/.sol/.plc/.stc`…).
-Open the settings panel (`P`) → *Layer assignment* to override any file's type; the board re-renders immediately.
-Loaded boards join the board list (board auto-cycle pauses; `C` resumes).
+- **Dock (bottom center)**: Sound (`Off` / `Mic` / `Tab`), CAD type (7 bundled types + `Import file…`), Theme (6 palettes), Fullscreen. Auto-hides after 2.6 s idle; returns on mouse move.
+- **Drag & drop**: Drop a Gerber `.zip`, loose Gerbers, a folder, `.kicad_sch`, `.gds`, `.dxf`, `.geojson`, or `.csv` anywhere on the page.
+- **Keyboard**: `F` fullscreen · `H` hide UI · `P` dev tuning panel (`Esc` closes) · `O` import drawing · `M` mic · `T` tab audio · `I` sound off · `N` / `Shift+B` next / previous sample · `G` glitch flash.
 
-### Config
-Precedence: defaults < the JSON block `<script id="pcbviz-config">` at the top of `index.html` < settings saved by the panel (localStorage) < URL params.
-Keys: `palette` (neon, synthwave, ice, infrared, acid, gerber), `mode`, `modes` (auto-cycle list), `modeDuration`, `transition`,
-`autoCycle`, `boardCycle`, `boardDuration`, `board`, `intensity`, `trails`, `bloom`, `glitch`, `pulseSpeed`, `separation`, `flicker`, `grain`,
-`layers` {top,bottom,inner,silk,drill,outline,pours,pads}, `textureRes` (2048/3072/4096), `ambientBpm`, `tempoPrior`, `showHints`.
-URL params: `?palette=ice&mode=4&board=cynthion&dur=20&bdur=300&intensity=1.2&trails=.8&bloom=1.3&glitch=0&sep=2&pulse=1.5&layers=top,bottom,drill,outline&res=4096&auto=0&boards=0&ui=0&reset=1`.
-The panel's *Copy config JSON* gives a block you can paste into `#pcbviz-config`.
+## Dev Panel, Presets & Config
 
-### Audio
-General-purpose: mic / line-in, tab or system audio (screen-share picker → tick "share audio"), or any audio file.
-- Bands (bass / mid / high) from an FFT with slow auto-gain, so quiet and loud sources both drive it.
-- Onsets: an AudioWorklet computes band log-energy differences every 512 samples on the audio thread (sample-accurate even if rendering stalls), with an adaptive threshold. Falls back to FFT spectral flux if worklets are unavailable.
-- Tempo: autocorrelation of ~7 s of onset envelope (62–185 BPM, soft preference around 120, octave-checking comb), with hysteresis so it doesn't jump; beat phase from a comb alignment and a phase-locked beat clock. Nets flash and pulses re-roll on each beat; onsets drive kicks, bloom and glitch.
-- Nothing playing (or input silent) → a generic ambient breathing pulse (84 BPM by default, `ambientBpm`), labelled AMBIENT.
+Press `P` or open with `?dev=1`.
 
-## Files
-- `index.html` – the whole app, self-contained.
-- `src/` – sources: `gerber.js` (loader: unzip, identify, parse, plot, rasterise, net tracing), `scene.js` + `shaders.js` (WebGL2 scene/effects), `audio.js` (analysis, onset + tempo), `config.js`, `main.js` (state, modes, UI), `template.html`, `build.mjs`.
-- `gerbers/` – the bundled boards with their sources and licences (`gerbers/README.md`).
-- `tools/` – headless test / capture scripts (`shots.js`, `video.js`, `test-load.js`, `test-audio.js`). Run `npm i` inside `tools/` (that folder is gitignored).
-- `contact-sheet.jpg` – a stills overview of the modes. Preview videos and raw `shots/` are not in the repo (they're large; regenerate with the tools scripts).
+- Double-click any slider to reset it to default, or click `↺` on a group header to reset that group.
+- Save, load, rename, and delete named presets in `localStorage` (`psycad.v2.presets`).
+- Click **Copy JSON** or **Download** to share tuning settings, or paste/load JSON via **Import / Paste**.
+- To bake a preset in as the permanent default, paste the copied JSON into `<script type="application/json" id="pcbviz-config">` in `src/template.html` (or `index.html`).
+- Precedence: defaults < `#pcbviz-config` < saved `localStorage` settings < URL params (`?palette=ice&cad=chip&zoom=2.0&stackTilt=0.5&dev=1&reset=1`).
 
-There is no top-level licence for Psy-CAD itself yet. Each bundled board keeps its own licence and attribution in `gerbers/`.
+## Build & Verify
 
-Rebuild after editing `src/`: `cd tools && npm i && cd .. && node src/build.mjs`.
+```bash
+cd tools && npm ci && cd ..
+node src/build.mjs
+```
+
+See `samples/SAMPLES.md` and `gerbers/README.md` for bundled drawing credits and licences.

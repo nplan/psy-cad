@@ -1,5 +1,7 @@
 // =====================================================================================
-//  SHADERS — layer compositing, view modes, feedback tunnel, bloom, final grade.
+//  SHADERS — unified rigid-transform CAD visualizer, feedback, bloom, final grade.
+//  The CAD is never bent: only rigid translate / rotate / uniform scale / planar 3D
+//  camera, colour, glow, opacity and line highlights.
 // =====================================================================================
 export const VS = `#version 300 es
 in vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }`
@@ -16,194 +18,216 @@ mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
 `
 
 export const FS_SCENE = COMMON + `
-uniform float uTime, uBeat, uBeatN, uBass, uMid, uHigh, uKick, uEnergy, uGlitch, uTravel, uFade, uSegA, uSegB;
-uniform float uFillLod, uDecay, uZoom, uRot, uHue, uAspect, uZoomView, uViewRot, uSep, uIntensity, uBoardFade, uNetProb, uPulse, uTunnelK, uFlicker;
-uniform int uModeA, uModeB;
-uniform vec2 uFocus, uPar, uFieldTexel;
+uniform float uTime, uBeat, uBeatN, uBass, uMid, uHigh, uKick, uEnergy, uGlitch;
+uniform float uFillLod, uHollow, uDecay, uTrailShift, uHue, uAspect, uIntensity, uBoardFade;
+uniform float uDrive, uIdleMotion, uInners;
+uniform float uViewScale, uCamYaw, uCamTilt, uCamDist;
+uniform float uLayerSep, uPeelAmt, uPeelActive, uPeelDim;
+uniform float uPulseStrength, uPulseSpeed, uPulseWidth, uNetFlash, uSparkle;
+uniform float uSweepStrength, uSweepPos, uSweepWidth;
+uniform float uFlicker;
+uniform vec2 uFocus, uPar, uSweepDir;
 uniform vec4 uShow0, uShow1;      // top, bottom, inner, silk | drill, outline, pours, pads
 uniform vec3 uCTopA, uCTopB, uCBotA, uCBotB, uCInA, uCInB, uCPad, uCVia, uCSilk, uCEdge;
-uniform vec3 uCam;                // yaw, pitch, distance (stack mode)
 uniform sampler2D uC0, uC1, uC2, uC3, uC4, uF, uN, uPrev;
 
-float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x), f.y); }
-vec2 kfold(vec2 q, float n){ float r=length(q), a=atan(q.y,q.x), s=TAU/n; a=mod(a,s); a=abs(a-.5*s); return r*vec2(cos(a),sin(a)); }
+float insideB(vec2 b){
+  vec2 e = min(b, vec2(uAspect, 1.) - b);
+  return smoothstep(-.002, .004, min(e.x, e.y));
+}
+vec4 T(sampler2D s, vec2 b){ return texture(s, vec2(b.x / uAspect, 1. - b.y)); }
+vec4 hollow(sampler2D s, vec2 b){
+  if (uHollow < .01) return vec4(1.);
+  vec4 v = textureLod(s, vec2(b.x / uAspect, 1. - b.y), uFillLod);
+  return 1. - uHollow * .88 * smoothstep(.62, .95, v);
+}
 
-// board space: x in [0,aspect], y in [0,1] (y up). wrap: 0 = black outside the board, 1 = mirrored tiling
-float gWrap;
-vec2 wrapB(vec2 b){ if(gWrap < .5) return b; vec2 s=vec2(uAspect,1.); vec2 m=mod(b,2.*s); return s-abs(m-s); }
-float insideB(vec2 b){ if(gWrap > .5) return 1.; vec2 e=min(b, vec2(uAspect,1.)-b); return smoothstep(-.002,.004,min(e.x,e.y)); }
-vec4 T(sampler2D s, vec2 b){ b=wrapB(b); return texture(s, vec2(b.x/uAspect, 1.-b.y)); }
-// big solid copper (pours, planes drawn as strokes, huge pads) -> keep only a glowing rim
-vec4 hollow(sampler2D s, vec2 b){ b=wrapB(b); vec4 v = textureLod(s, vec2(b.x/uAspect, 1.-b.y), uFillLod); return 1. - .88*smoothstep(.62, .95, v); }
+float hueAt(vec2 b){ return .5 + .5 * sin(uHue + b.x * 2.3 + b.y * 3.1); }
+float driveGate(){ return smoothstep(.08, .48, uDrive); }
 
-float hueAt(vec2 b){ return .5+.5*sin(uHue + b.x*2.3 + b.y*3.1); }
 float netFlash(float id, float salt){
-  float pick = step(h11(floor(id*997.)*.0137 + uBeatN*1.37 + salt), uNetProb);
-  return pick * exp(-uBeat*2.6);
+  if (uNetFlash < .005) return 0.;
+  float prob = clamp((.03 + .09 * uKick) * uNetFlash, 0., .75);
+  float pick = step(h11(floor(id * 997.) * .0137 + uBeatN * 1.37 + salt), prob);
+  return pick * exp(-uBeat * 3.0) * driveGate() * min(1.8, .65 + .6 * uNetFlash);
 }
-float pulseAt(float ph, float id){
-  float spd = (2.5+4.5*h11(id*91.3))*uPulse;
-  float act = step(h11(floor(id*997.)*.031 + floor(uBeatN*.5)*1.37), .22+.5*uHigh+.3*uEnergy);
-  return pow(max(0., cos(ph - uTime*spd)), 22.) * act;
-}
-float flick(float salt){ return 1. - uFlicker*step(.93-.25*uGlitch, h11(floor(uTime*24.)+salt))*.85; }
 
-vec3 topLayer(vec2 b, float om, out float phase){
+float pulseAt(float ph, float id){
+  if (uPulseStrength < .005) return 0.;
+  float spd = (1.5 + 2.3 * h11(id * 91.3)) * uPulseSpeed;
+  float actProb = clamp(mix(.08 * uIdleMotion, .62, uDrive) + uPulseStrength * .16, 0., .95);
+  float act = step(h11(floor(id * 997.) * .031 + floor(uBeatN * .5) * 1.37), actProb);
+  float sharp = mix(30., 4.5, clamp(uPulseWidth, 0., 1.));
+  return pow(max(0., cos(ph - uTime * spd)), sharp) * act * uPulseStrength;
+}
+
+float flick(float salt){
+  if (uFlicker < .005) return 1.;
+  float gate = step(.972 - .05 * uGlitch, h11(floor(uTime * 5.) + salt));
+  return 1. - min(.85, uFlicker * gate * .45 * max(uDrive, uIdleMotion * .3));
+}
+
+float sweepBoost(vec2 b){
+  if (uSweepStrength < .005) return 1.;
+  float d = abs(dot(b - vec2(uAspect * .5, .5), uSweepDir) - uSweepPos);
+  float w = max(.025, uSweepWidth * .38);
+  float band = exp(-(d * d) / (w * w));
+  return 1. + band * uSweepStrength * (.48 + .55 * uDrive + .35 * uMid);
+}
+
+vec3 topLayer(vec2 b){
   vec4 F = T(uF, b);
-  float ph = atan(F.x*2.-1., F.y*2.-1.);
-  vec2 n = vec2(-sin(ph*1.7), cos(ph*1.3));
-  b += n * sin(ph*2. - uTime*3.4) * .0018 * om;          // waves travelling along the copper
-  vec4 C = T(uC0, b)*hollow(uC0, b), N = T(uN, b), P = T(uC4, b);
+  float ph = atan(F.x * 2. - 1., F.y * 2. - 1.);
+  vec4 C = T(uC0, b) * hollow(uC0, b), N = T(uN, b), P = T(uC4, b);
   float id = N.r, fl = netFlash(id, 0.), pk = pulseAt(ph, id);
   vec3 cT = mix(uCTopA, uCTopB, hueAt(b));
-  float base = .22 + .25*uKick + .1*uBass;
-  vec3 col = C.r*uShow0.x * cT * (base + 3.4*pk + 2.6*fl);
-  float sp = step(.985 - .12*uHigh, h21(floor(b*vec2(220.)) + floor(uTime*10.)));
-  col += C.g*uShow1.w * uCPad * (.2 + 1.8*fl + 2.*sp*uHigh + .35*uKick);
-  col += C.b*uShow1.z * cT * (.3 + 1.2*fl);
-  col += P.g*uShow1.z * cT * .045;
-  col += P.r*uShow1.y * uCEdge * (.55 + .7*uKick);
-  phase = ph;
-  return col * insideB(b) * flick(1.);
+  float base = .40 + .20 * uKick + .12 * uBass;
+  vec3 col = C.r * uShow0.x * cT * (base + 2.2 * pk + 1.65 * fl);
+  float spGate = clamp(.992 - .065 * uHigh * uDrive * max(.4, uSparkle), .72, .995);
+  float sp = step(spGate, h21(floor(b * vec2(180.)) + floor(uTime * 4.)));
+  col += C.g * uShow1.w * uCPad * (.30 + 1.15 * fl + 1.15 * sp * uHigh * uSparkle + .22 * uKick);
+  col += C.b * uShow1.z * cT * (.35 + .7 * fl);
+  col += P.g * uShow1.z * cT * .05;
+  return col * insideB(b) * flick(1.) * sweepBoost(b);
 }
-vec3 botLayer(vec2 b, float om){
+
+vec3 botLayer(vec2 b){
   vec4 F = T(uF, b);
-  float ph = atan(F.z*2.-1., F.w*2.-1.);
-  b += vec2(cos(ph*1.4), sin(ph*1.9)) * sin(ph*2. + uTime*2.7) * .0016 * om;
-  vec4 C = T(uC1, b)*hollow(uC1, b), N = T(uN, b);
+  float ph = atan(F.z * 2. - 1., F.w * 2. - 1.);
+  vec4 C = T(uC1, b) * hollow(uC1, b), N = T(uN, b);
   float id = N.g, fl = netFlash(id, 7.), pk = pulseAt(ph + 1.3, id + .37);
-  vec3 cB = mix(uCBotA, uCBotB, 1.-hueAt(b));
-  vec3 col = C.r * cB * (.2 + .2*uKick + 3.2*pk + 2.4*fl);
-  col += C.g*uShow1.w * cB * (.18 + 1.3*fl);
-  col += C.b*uShow1.z * cB * (.26 + fl);
-  return col * uShow0.y * insideB(b) * flick(2.);
+  vec3 cB = mix(uCBotA, uCBotB, 1. - hueAt(b));
+  vec3 col = C.r * cB * (.36 + .16 * uKick + .10 * uBass + 2.0 * pk + 1.5 * fl);
+  col += C.g * uShow1.w * cB * (.24 + .8 * fl);
+  col += C.b * uShow1.z * cB * (.32 + .6 * fl);
+  return col * uShow0.y * insideB(b) * flick(2.) * sweepBoost(b);
 }
-vec3 innerLayer(vec2 b, float om, int k){
-  vec4 C = T(uC2, b)*hollow(uC2, b), N = T(uN, b);
-  float m = k==0 ? C.r : k==1 ? C.g : C.b;
-  float saw = fract(N.a - uTime*.35*uPulse + float(k)*.31);
-  float pk = smoothstep(.92, 1., saw) * step(h11(floor(N.b*997.)*.07+floor(uBeatN*.25)+float(k)), .45+.4*uEnergy);
-  float fl = netFlash(N.b + float(k)*.13, 3.+float(k));
-  vec3 c = mix(uCInA, uCInB, float(k)*.5);
+
+vec3 innerLayer(vec2 b, int k){
+  if (float(k) + .5 > uInners) return vec3(0.);
+  vec4 C = T(uC2, b) * hollow(uC2, b), N = T(uN, b);
+  float m = k == 0 ? C.r : k == 1 ? C.g : C.b;
+  float saw = fract(N.a - uTime * .22 * uPulseSpeed + float(k) * .31);
+  float pw = mix(.92, .62, clamp(uPulseWidth, 0., 1.));
+  float actProb = clamp(.10 * uIdleMotion + .55 * uDrive + uPulseStrength * .12, 0., .95);
+  float pk = smoothstep(pw, 1., saw) * step(h11(floor(N.b * 997.) * .07 + floor(uBeatN * .25) + float(k)), actProb) * uPulseStrength;
+  float fl = netFlash(N.b + float(k) * .13, 3. + float(k));
+  vec3 c = mix(uCInA, uCInB, float(k) * .5);
   float via = T(uC3, b).b;
-  return m * (1. - .85*via) * c * (.12 + .08*uBass + 2.*pk + 1.3*fl) * uShow0.z * insideB(b) * flick(3.+float(k));
+  return m * (1. - .82 * via) * c * (.32 + .10 * uBass + 1.45 * pk + .95 * fl) * uShow0.z * insideB(b) * flick(3. + float(k)) * sweepBoost(b);
 }
+
 vec3 silkLayer(vec2 b, int side){
   vec4 C = T(uC3, b);
-  float m = side==0 ? C.r : C.g;
-  return m * uCSilk * (.09 + .3*uKick*h11(floor(uTime*8.)) + .35*uGlitch) * uShow0.w * insideB(b) * flick(5.);
+  float m = side == 0 ? C.r : C.g;
+  float w = side == 0 ? 1.0 : 0.65;
+  return m * w * uCSilk * (.24 + .20 * uKick * uDrive) * uShow0.w * insideB(b) * flick(5.) * sweepBoost(b);
 }
+
 vec3 drillLayer(vec2 b){
-  vec4 C = T(uC3, b)*hollow(uC3, b);
-  float sp = step(.8 - .5*uHigh, h21(floor(b*vec2(150.)) + floor(uTime*12.)));
-  return C.b * uCVia * (.32 + 3.*sp*uHigh + 1.*uKick) * uShow1.x * insideB(b);
+  vec4 C = T(uC3, b) * hollow(uC3, b);
+  float spGate = clamp(.92 - .26 * uHigh * uDrive * max(.4, uSparkle), .5, .96);
+  float sp = step(spGate, h21(floor(b * vec2(120.)) + floor(uBeatN)));
+  return C.b * uCVia * (.44 + 1.3 * sp * uHigh * uSparkle + .48 * uKick) * uShow1.x * insideB(b);
 }
 
-// all layers flattened, with parallax: deeper layers shift and shrink relative to the focus
-vec2 par(vec2 b, float d, float sep){ return uFocus + (b-uFocus)*(1. - d*sep*.05) + uPar*d*sep; }
-vec3 layersAt(vec2 b, float sep, float om){
-  b += (vec2(vnoise(b*14.+uTime*.25), vnoise(b*14.-uTime*.21+7.))-.5)*.004*om;
-  float ph;
-  vec3 col = (innerLayer(par(b, .75, sep), om, 0) + innerLayer(par(b, .55, sep), om, 1) + innerLayer(par(b, .35, sep), om, 2))*.6;
-  col += botLayer(par(b, 1., sep), om) * .6;
-  col += topLayer(b, om, ph);
-  col += drillLayer(b);
-  col += silkLayer(par(b, -.4, sep), 0);
-  return col;
+vec3 edgeLayer(vec2 b){
+  return T(uC4, b).r * uCEdge * (.66 + .32 * uKick) * uShow1.y * insideB(b) * sweepBoost(b);
 }
 
-// exploded 3-D stack: every layer is its own plane
-vec3 stackView(vec2 q, float n){
-  vec2 c = vec2(uAspect*.5, .5);
-  float yaw = uCam.x, pit = uCam.y, dist = uCam.z;
-  vec3 ta = vec3(0.);
-  vec3 ro = ta + dist*vec3(sin(pit)*cos(yaw), sin(pit)*sin(yaw), cos(pit));
-  vec3 fw = normalize(ta-ro), rt = normalize(cross(fw, vec3(0,0,1))), up = cross(rt, fw);
-  vec3 rd = normalize(fw*1.6 + q.x*rt + q.y*up);
-  float s = .07 + .1*uSep;
+bool hitPlane(vec3 ro, vec3 rd, float z, out vec2 b, out float fog){
+  if (abs(rd.z) < 1e-4) return false;
+  float tt = (z - ro.z) / rd.z;
+  if (tt <= 0.) return false;
+  b = (ro + rd * tt).xy;
+  float tiltW = smoothstep(.04, .45, uCamTilt);
+  fog = mix(1., exp(-max(0., tt - uCamDist * .72) * .22), tiltW);
+  return true;
+}
+
+void peelFor(int gid, out vec2 shift, out float dim){
+  float sel = 1. - smoothstep(0., .49, abs(float(gid) - uPeelActive));
+  shift = vec2(0., sel * uPeelAmt * .22 * uViewScale);
+  dim = mix(1. - uPeelDim * .72, 1., sel);
+}
+
+vec3 renderUnified(vec2 q){
+  // Rigid pinhole camera that smoothly tilts from flat top-down (uCamTilt=0) to 3D stack
+  vec3 rt = vec3(cos(uCamYaw), sin(uCamYaw), 0.);
+  vec3 fwdXY = vec3(-sin(uCamYaw), cos(uCamYaw), 0.);
+  float cp = cos(uCamTilt), sp = sin(uCamTilt);
+  vec3 ta = vec3(uFocus, 0.);
+  vec3 ro = ta + uCamDist * (cp * vec3(0., 0., 1.) - sp * fwdXY);
+  vec3 fw = normalize(ta - ro);
+  vec3 up = cross(rt, fw);
+  const float FL = 2.4;
+  vec3 rd = normalize(fw * FL + q.x * rt + q.y * up);
+
+  float tiltW = smoothstep(.02, .85, uCamTilt);
+  float zStep = uLayerSep * (.038 + .15 * tiltW) * uViewScale;
+  float stackAtt = tiltW * .42;
+
   vec3 col = vec3(0.);
-  float ph, trans = 1.;
-  for(int i=0;i<7;i++){                          // front-to-back: top silk ... bottom silk
-    float z = (3. - float(i))*s;
-    float tt = (z - ro.z)/rd.z;
-    if(tt <= 0.) continue;
-    vec2 b = (ro + rd*tt).xy + c;
-    float fog = exp(-tt*.4);
-    vec3 l;
-    if(i==0) l = silkLayer(b, 0)*1.4;
-    else if(i==1) l = topLayer(b, 1., ph) + drillLayer(b);
-    else if(i<5) l = innerLayer(b, 1., i-2) + drillLayer(b)*.3;
-    else if(i==5) l = botLayer(b, 1.) + drillLayer(b);
-    else l = silkLayer(b, 1);
-    col += l*fog*trans;
-    trans *= 1. - clamp(dot(l, vec3(.5))*1.2, 0., .85);
+  float trans = 1.;
+  vec2 b, pShift;
+  float fog, dim;
+
+  // Front-to-back rigid planes: top silk -> top copper -> inner 0..2 -> bottom copper -> bottom silk
+  if (hitPlane(ro, rd, 0.22 * zStep, b, fog)) {
+    peelFor(0, pShift, dim);
+    vec2 bp = b - uPar * 0.28 - pShift;
+    vec3 l = silkLayer(bp, 0) * dim * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.38)) * stackAtt, 0., .45);
+  }
+  if (hitPlane(ro, rd, 0.0, b, fog)) {
+    peelFor(0, pShift, dim);
+    vec3 l = (topLayer(b - pShift) * dim + drillLayer(b) + edgeLayer(b)) * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.42)) * stackAtt, 0., .58);
+  }
+  if (uInners >= 1. && hitPlane(ro, rd, -0.35 * zStep, b, fog)) {
+    peelFor(1, pShift, dim);
+    vec3 l = innerLayer(b + uPar * 0.35 - pShift, 0) * .92 * dim * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.4)) * stackAtt, 0., .52);
+  }
+  if (uInners >= 2. && hitPlane(ro, rd, -0.55 * zStep, b, fog)) {
+    peelFor(2, pShift, dim);
+    vec3 l = innerLayer(b + uPar * 0.55 - pShift, 1) * .92 * dim * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.4)) * stackAtt, 0., .52);
+  }
+  if (uInners >= 3. && hitPlane(ro, rd, -0.75 * zStep, b, fog)) {
+    peelFor(3, pShift, dim);
+    vec3 l = innerLayer(b + uPar * 0.75 - pShift, 2) * .92 * dim * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.4)) * stackAtt, 0., .52);
+  }
+  if (hitPlane(ro, rd, -1.0 * zStep, b, fog)) {
+    peelFor(4, pShift, dim);
+    vec3 l = botLayer(b + uPar * 1.0 - pShift) * .86 * dim * fog;
+    col += l * trans;
+    trans *= 1. - clamp(dot(l, vec3(.4)) * stackAtt, 0., .52);
+  }
+  if (hitPlane(ro, rd, -1.18 * zStep, b, fog)) {
+    peelFor(4, pShift, dim);
+    vec3 l = silkLayer(b + uPar * 1.15 - pShift, 1) * dim * fog;
+    col += l * trans;
   }
   return col;
-}
-
-vec2 tunnel(vec2 q, float n, float K, out float fog){
-  float r=max(length(q), 1e-4), a=atan(q.y,q.x), s=TAU/n;
-  a=mod(a,s); a=abs(a-.5*s);
-  fog = smoothstep(.0, .3, r) * (.3+.7*smoothstep(.0,.1,r));
-  return vec2(a*K + uFocus.x, -K*log(r) + uTravel*.25*K/.16 + uFocus.y);
-}
-
-vec3 modeColor(int m, vec2 q, float n){
-  float t = uTime;
-  if(m==0){                                    // CRUISE: flying low over the real board
-    gWrap = 0.;
-    q *= 1. - .05*uKick;
-    q = rot(uViewRot)*q;
-    vec2 b = uFocus + q*uZoomView;
-    b.y += .004*sin(b.x*7.+t*.9)*uZoomView*3.;
-    float vig = .8 + .2*smoothstep(.9,.1,length(q));
-    return layersAt(b, uSep, 1.) * vig;
-  }
-  if(m==1){ gWrap = 0.; return stackView(q, n); }   // STACK
-  if(m==2){                                    // KALEIDO
-    gWrap = 1.;
-    float r = length(q);
-    q = rot(t*.045)*q;
-    q *= (1.-.13*uKick)*(.88+.12*sin(t*.21));
-    vec2 p = kfold(q, n);
-    p = rot(.12*sin(t*.13))*p;
-    p = kfold(p - vec2(.42+.05*sin(t*.3), 0.), 4.) + vec2(.42, 0.);
-    return layersAt(uFocus + p*(.2 + .1*sin(t*.07)), uSep*.6, 1.2) * (.5+.5*smoothstep(0.,.35,r));
-  }
-  if(m==3){                                    // TUNNEL: conformal log-polar, infinite depth
-    gWrap = 1.;
-    q = rot(t*.03)*q;
-    float k = 1.;
-    for(int i=0;i<2;i++){ q = abs(q) - .06*(1.+.5*sin(t*.17+float(i)*1.7)); q = rot(.5+.2*sin(t*.11+float(i)))*q; q *= 1.15; k *= 1.15; }
-    float fog; vec2 b = tunnel(q/k*1.3, n, uTunnelK, fog);
-    return layersAt(b, uSep*.4, 1.) * fog * .85;
-  }
-  // OVERDRIVE
-  gWrap = 1.;
-  q *= 1.-.18*uKick;
-  q = rot(-t*.07)*q;
-  vec2 p = kfold(q, n);
-  for(int i=0;i<3;i++){ p = abs(p)/dot(p,p) - vec2(.92+.06*sin(t*.23), .58+.08*cos(t*.19)); p = rot(.3)*p; }
-  float fog; vec2 b = tunnel(q, n, uTunnelK*1.25, fog);
-  b += p*.012;
-  return layersAt(b, uSep*1.6, 1.6) * fog * .5;
 }
 
 void main(){
   vec2 fc = gl_FragCoord.xy;
-  vec2 q = (fc - .5*uRes)/uRes.y;
-  if(uGlitch > 0.){
-    float sl = floor(fc.y/uRes.y*28.), g = h21(vec2(sl, floor(uTime*11.)));
-    q.x += (g > .78 ? (g-.78)*1.6 : 0.) * uGlitch * sign(h11(sl+3.)-.5);
-  }
-  vec3 col = modeColor(uModeA, q, uSegA);
-  if(uFade > .001) col = mix(col, modeColor(uModeB, q, uSegB), uFade);
+  vec2 q = (fc - .5 * uRes) / uRes.y;
+  vec3 col = renderUnified(q);
+  // Subtle ambient life when silent; music eases this out
+  col *= 1. + (1. - uDrive) * .045 * uIdleMotion * sin(uTime * 1.1 + q.y * 3.);
   col *= uIntensity * uBoardFade;
-  vec2 uv = fc/uRes, c = uv-.5; float asp = uRes.x/uRes.y;
-  c.x *= asp; c = rot(uRot)*c*(1.-uZoom); c.x /= asp;
-  vec3 prev = texture(uPrev, c+.5).rgb * uDecay;
-  prev = mix(prev, prev.brg, .025);
+  vec2 uv = fc / uRes;
+  vec3 prev = texture(uPrev, uv).rgb * uDecay;
+  prev = mix(prev, prev.brg, uTrailShift);
   o = vec4(max(col, prev), 1.);
 }`
 
@@ -222,17 +246,23 @@ void main(){ vec2 uv = gl_FragCoord.xy/uRes;
   o = vec4(c, 1.); }`
 
 export const FS_COMP = COMMON + `
-uniform sampler2D uFb, uB1, uB2; uniform float uChroma, uExposure, uTime, uGlitch, uKick, uBloom, uGrain;
-void main(){ vec2 uv = gl_FragCoord.xy/uRes, c = uv-.5; float r2 = dot(c,c);
-  if(uGlitch > .3){ float blk = floor(uv.y*14.); float g = h21(vec2(blk, floor(uTime*13.))); if(g > .86) uv.x += (g-.86)*.35*uGlitch; }
-  float ch = uChroma*(.003 + .025*r2) + uGlitch*.01*step(.6, h11(floor(uTime*9.)));
-  vec2 off = normalize(c+1e-5)*ch;
-  vec3 col = vec3(texture(uFb, uv+off).r, texture(uFb, uv).g, texture(uFb, uv-off).b);
-  if(uGlitch > .5 && h11(floor(uTime*7.)) > .7) col = col.brg;
-  vec3 bl = texture(uB1, uv).rgb + texture(uB2, uv).rgb*1.1;
-  col += bl*(1.+.4*uKick)*uBloom;
-  col = 1.-exp(-col*uExposure);
-  col *= smoothstep(1.05, .2, length(c*vec2(1.,1.15))*1.25);
-  col *= .97 + .03*sin(gl_FragCoord.y*1.7);
-  col += (h21(gl_FragCoord.xy + fract(uTime*7.)*91.) - .5)*.03*uGrain;
-  o = vec4(max(col, 0.), 1.); }`
+uniform sampler2D uFb, uB1, uB2;
+uniform float uChroma, uExposure, uSaturation, uTime, uGlitch, uKick, uBloom, uGrain, uScanlines, uVignette;
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes, c = uv - .5;
+  float r2 = dot(c, c);
+  float ch = uChroma * (.0022 + .012 * r2);
+  vec2 off = normalize(c + 1e-5) * ch;
+  vec3 col = vec3(texture(uFb, uv + off).r, texture(uFb, uv).g, texture(uFb, uv - off).b);
+  vec3 bl = texture(uB1, uv).rgb + texture(uB2, uv).rgb * 1.05;
+  col += bl * (1. + .24 * uKick) * uBloom;
+  if (uGlitch > .05) col *= 1. + uGlitch * .45;
+  col = 1. - exp(-col * uExposure);
+  float lum = dot(col, vec3(.2126, .7152, .0722));
+  col = mix(vec3(lum), col, uSaturation);
+  float vig = smoothstep(1.25, .26, length(c * vec2(1., 1.08)) * 1.12);
+  col *= mix(1., vig, uVignette);
+  col *= 1. - uScanlines * (.045 - .045 * sin(gl_FragCoord.y * 1.7));
+  col += (h21(gl_FragCoord.xy + fract(uTime * 9.) * 91.) - .5) * .045 * uGrain;
+  o = vec4(max(col, 0.), 1.);
+}`
