@@ -2,6 +2,7 @@
 //  MAIN — state machine (modes, boards, camera), UI + settings panel, input wiring.
 // =====================================================================================
 import {expandFiles, readDomFiles, identify, prepareBoard, filesFromBase64Zip, isAudioFile, LAYER_TYPES} from './gerber.js'
+import {loadUserFiles, rasterizeDrawing, drawingPanelLayers, loadSampleRecord} from './cad/index.js'
 import {AudioEngine} from './audio.js'
 import {Scene} from './scene.js'
 import {loadConfig, saveConfig, clearSavedConfig, PALETTES, MODES, LAYER_KEYS, hex3} from './config.js'
@@ -43,6 +44,20 @@ async function activateBoard(i, {fast = false} = {}) {
   try {
     if (!fast && board) { S.boardFadeTarget = 0; await waitFor(() => S.boardFade < .03, 1500) }
     loader(`LOADING ${b.name.toUpperCase()}`)
+    if (b.sample && !b.drawing) b.drawing = await loadSampleRecord(b.sample, window.PCBVIZ_BOARDS || [])
+    if (b.drawing) {
+      const res = Math.min(cfg.textureRes, scene.maxTex, (navigator.deviceMemory && navigator.deviceMemory < 4) ? 2048 : 1e9)
+      const bd = await rasterizeDrawing(b.drawing, {res}, (m) => loader(`${b.name.toUpperCase()} · ${m.toUpperCase()}`))
+      scene.setBoard(bd)
+      bd.canvases = null; bd.fields = null
+      board = {...b, bd, layers: drawingPanelLayers(b.drawing)}
+      boardIdx = i; S.boardT = 0
+      pickFocus(true)
+      S.boardFade = fast ? 1 : 0; S.boardFadeTarget = 1
+      updateBoardUI()
+      renderLayerTable()
+      return
+    }
     if (!b.files) b.files = filesFromBase64Zip(b.zip)
     const layers = identify(b.files, b.overrides)
     const res = Math.min(cfg.textureRes, scene.maxTex, (navigator.deviceMemory && navigator.deviceMemory < 4) ? 2048 : 1e9)
@@ -73,6 +88,28 @@ async function addUserBoard(files, name) {
 function guessName(list) {
   const z = list.find(f => /\.zip$/i.test(f.name)); if (z) return z.name.replace(/\.zip$/i, '')
   const n = list.map(f => f.name.replace(/[-_.][^-_.]*$/, '')); return (n[0] || 'Custom board').slice(0, 40)
+}
+async function addDrawing(drawing, meta = {}) {
+  boards.push({
+    id: meta.id || ('cad-' + Date.now()), name: meta.name || drawing.name || 'Drawing',
+    credit: meta.credit || 'Loaded from your files', licence: meta.licence || '',
+    files: [], overrides: {}, user: true, drawing,
+  })
+  cfg.boardCycle = false; syncPanel()
+  await activateBoard(boards.length - 1, {fast: true})
+  const n = drawing.layers.length
+  const p = drawing.layers.reduce((s, l) => s + l.polylines.length, 0)
+  toast(`Loaded ${board.name} · ${n} layers · ${p} paths`, 5000)
+}
+async function importFiles(list) {
+  loader('READING FILES')
+  try {
+    const drawing = await loadUserFiles(list)
+    if (drawing) { loader(null); await addDrawing(drawing, {name: drawing.name || guessName(list)}); return }
+  } catch (e) {
+    console.warn(e); loader(null); toast('Could not read that drawing: ' + (e.message || e), 6000); return
+  }
+  const files = await readDomFiles(list); loader(null); await addUserBoard(files, guessName(list))
 }
 
 // ---------------------------------------------------------------- state
@@ -353,8 +390,7 @@ function wire() {
   $('bFs').onclick = fullscreen
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => setMode(+b.dataset.m, true))
   $('fAudio').onchange = e => { const f = e.target.files[0]; if (f) { audio.useFile(f); toast('Playing ' + f.name) } e.target.value = '' }
-  $('fGerber').onchange = async e => { const list = [...e.target.files]; e.target.value = ''; if (!list.length) return
-    loader('READING FILES'); const files = await readDomFiles(list); loader(null); await addUserBoard(files, guessName(list)) }
+  $('fGerber').onchange = async e => { const list = [...e.target.files]; e.target.value = ''; if (!list.length) return; await importFiles(list) }
   let dragN = 0
   addEventListener('dragenter', e => { e.preventDefault(); dragN++; document.body.classList.add('dragging') })
   addEventListener('dragleave', () => { if (--dragN <= 0) { dragN = 0; document.body.classList.remove('dragging') } })
@@ -365,8 +401,7 @@ function wire() {
     if (!files.length) return
     const aud = files.find(isAudioFile)
     if (aud && files.length === 1) { audio.useFile(aud); toast('Playing ' + aud.name); return }
-    loader('READING FILES'); const g = await readDomFiles(files.filter(f => !isAudioFile(f))); loader(null)
-    await addUserBoard(g, guessName(files))
+    await importFiles(files.filter(f => !isAudioFile(f)))
   })
   addEventListener('resize', resize)
   if (Q.get('ui') === '0') document.body.classList.add('hidden')
@@ -401,14 +436,26 @@ window.__viz = {
     visualDelay: audio.visualDelay(),
   }),
   engine: audio,
-  boards: () => boards.map(b => b.name), board: () => board && {name: board.name, info: board.bd.info},
+  boards: () => boards.map(b => b.name), board: () => board && {name: board.name, id: board.id, info: board.bd.info},
 }
 
 ;(async function boot() {
   try { scene = new Scene(canvas, {capture: CAPTURE}) }
   catch (e) { console.warn(e); $('loader').textContent = 'This visualizer needs WebGL2 (recent Chrome, Edge, Firefox or Safari 15+).'; $('loader').classList.add('show'); return }
   resize(); buildPanel(); wire(); updateModeUI(); setSrcUI('ambient')
-  await activateBoard(boardIdx, {fast: true})
+  const cadtest = Q.get('cadtest')
+  if (cadtest) {
+    const specs = window.PCBVIZ_SAMPLES || []
+    const exact = specs.filter(s => s.id === cadtest)
+    const want = cadtest === '1' ? specs : (exact.length ? exact : specs.filter(s => s.type === cadtest))
+    const use = want.length ? want : specs
+    boards.length = 0
+    for (const s of use) boards.push({id: s.id, name: s.name, credit: s.credit || '', licence: s.licence || '', sample: s, files: [], overrides: {}, user: true, drawing: null})
+    boardIdx = 0
+    cfg.boardCycle = false; cfg.autoCycle = false
+    await activateBoard(0, {fast: true})
+    if (use.length > 1) toast(`CAD test · ${use.length} drawings · N / Shift+B to cycle`, 4200)
+  } else await activateBoard(boardIdx, {fast: true})
   window.__viz.ready = true
   if (!CAPTURE) { last = performance.now(); requestAnimationFrame(frame) }
 })()

@@ -2,7 +2,7 @@
 
 A purely-for-fun weekend project with a psychedelic, synthpop vibe: drop a CAD drawing onto the page, turn up some music, and watch it dance — built for engineers in a flow state.
 
-Gerber / PCB is the first supported format. Mechanical drawings and floor plans are ideas for later, not in this build.
+Gerber / PCB is the original format. The same view also loads a KiCad schematic, a GDSII chip layout, a DXF mechanical drawing or floor plan, a GeoJSON contour map, and a CSV table drawn as a technical plate. See `samples/SAMPLES.md`.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev).
 
@@ -43,8 +43,8 @@ The tuning panel (palette, intensity, trails, bloom, layers, texture size, board
 
 Settings still save to `localStorage` key `pcbviz.v2`.
 
-### Load your own Gerbers
-Drag and drop a `.zip`, several loose files, or a whole folder onto the page – or press **Gerbers** / `O`.
+### Load your own drawing
+Drag and drop a `.zip`, loose Gerbers, a `.kicad_sch`, `.gds`, `.dxf`, `.geojson` or `.csv`, or a whole folder onto the page – or press **Gerbers** / `O`. Gerber sets still use the original plotter. Other formats go through `src/cad/` and are drawn with the same layer masks. `?cadtest=1` cycles the bundled samples (`?cadtest=schematic` loads one).
 Layer types are detected in this order: Gerber X2 `TF.FileFunction` attributes, Excellon headers, then KiCad / Altium /
 Eagle filenames (`-F_Cu.gbr`, `.GTL/.GBL/.G1../.GTO/.GTS/.GKO/.GM1/.DRL/.TXT`, `.cmp/.sol/.plc/.stc`…).
 Open the settings panel (`P`) → *Layer assignment* to override any file's type; the board re-renders immediately.

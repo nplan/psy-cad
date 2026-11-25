@@ -67,7 +67,7 @@
 <canvas id="c"></canvas>
 <div id="ui">
   <div id="brand"><b>Psy-CAD</b> · <span>GERBER</span></div>
-  <div id="keys">Drop a Gerber zip · Mic / Tab / File · 1–5 modes · F fullscreen</div>
+  <div id="keys">Drop a drawing · Mic / Tab / File · 1–5 modes · F fullscreen</div>
   <div id="status"><div><span id="src">SILENT</span></div><div id="modeName">CRUISE</div><div id="boardName"></div><div id="boardInfo"></div></div>
   <div id="credit"></div>
   <div id="bar">
@@ -75,7 +75,7 @@
     <button id="bTab" title="Capture tab / system audio (T)">Tab</button>
     <button id="bAudio" title="Play an audio file (U)">File</button>
     <div class="sep"></div>
-    <button id="bGerber" title="Load Gerbers: a .zip or several files (O) — or drag and drop">Gerbers</button>
+    <button id="bGerber" title="Load a drawing (O): Gerber, KiCad schematic, GDSII, DXF, GeoJSON or CSV — or drag and drop">Gerbers</button>
     <div class="sep"></div>
     <span id="modes"></span>
     <div class="sep"></div>
@@ -84,7 +84,7 @@
   <div id="toast"></div>
 </div>
 <div id="loader"></div>
-<div id="drop">DROP A GERBER .ZIP, FILES OR A FOLDER<br>— OR AN AUDIO FILE —</div>
+<div id="drop">DROP A DRAWING — GERBER, SCHEMATIC, GDS, DXF, GEOJSON, CSV<br>— OR AN AUDIO FILE —</div>
 <div id="panel">
   <button id="bClosePanel">✕</button>
   <p class="hint">Dev panel. Press P or add ?dev=1. Esc closes it. Nothing here is on the main bar.</p>
@@ -108,9 +108,9 @@
   <textarea id="cfgOut" readonly></textarea>
   <p class="hint">URL params also work, e.g. <br>?palette=ice&amp;mode=4&amp;board=cynthion&amp;dur=20&amp;layers=top,bottom,drill</p>
 </div>
-<input id="fGerber" type="file" multiple accept=".zip,.gbr,.ger,.pho,.art,.gtl,.gbl,.gto,.gbo,.gts,.gbs,.gtp,.gbp,.gko,.gm1,.gml,.gm,.g1,.g2,.g3,.g4,.g5,.g6,.g7,.g8,.gp1,.gp2,.drl,.drd,.xln,.exc,.txt,.nc,.cmp,.sol,.stc,.sts,.plc,.pls,.out,.oln">
+<input id="fGerber" type="file" multiple accept=".zip,.gbr,.ger,.pho,.art,.gtl,.gbl,.gto,.gbo,.gts,.gbs,.gtp,.gbp,.gko,.gm1,.gml,.gm,.g1,.g2,.g3,.g4,.g5,.g6,.g7,.g8,.gp1,.gp2,.drl,.drd,.xln,.exc,.txt,.nc,.cmp,.sol,.stc,.sts,.plc,.pls,.out,.oln,.kicad_sch,.gds,.gdsii,.gds2,.dxf,.geojson,.json,.csv,.tsv">
 <input id="fAudio" type="file" accept="audio/*,video/*">
-<script>window.PCBVIZ_BOARDS = __BOARDS__;</script>
+<script>window.PCBVIZ_BOARDS = __BOARDS__;window.PCBVIZ_SAMPLES = __SAMPLES__;</script>
 <script>
 __BUNDLE__
 </script>

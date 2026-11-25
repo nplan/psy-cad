@@ -22,7 +22,17 @@ const boards = BOARDS.map(b => {
   const {dir: _d, ...rest} = b
   return {...rest, zip}
 })
+const manifest = JSON.parse(fs.readFileSync(path.join(V, 'samples/manifest.json'), 'utf8'))
+const samples = manifest.map(s => {
+  if (!s.file) return s
+  const abs = path.join(V, s.file)
+  const tmp = `/tmp/pcbviz-sample-${s.id}.zip`
+  fs.rmSync(tmp, {force: true})
+  execSync(`cd "${path.dirname(abs)}" && zip -q -9 ${tmp} "${path.basename(abs)}"`)
+  const {file, ...rest} = s
+  return {...rest, filename: path.basename(file), zip: fs.readFileSync(tmp).toString('base64')}
+})
 const tpl = fs.readFileSync(V + '/src/template.html', 'utf8')
-const html = tpl.replace('__BOARDS__', () => JSON.stringify(boards)).replace('__BUNDLE__', () => js)
+const html = tpl.replace('__BOARDS__', () => JSON.stringify(boards)).replace('__SAMPLES__', () => JSON.stringify(samples)).replace('__BUNDLE__', () => js)
 fs.writeFileSync(V + '/index.html', html)
 console.log('index.html', (html.length / 1e6).toFixed(2), 'MB; bundle', (js.length / 1e3).toFixed(0), 'kB')
