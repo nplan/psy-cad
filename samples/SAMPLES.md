@@ -16,7 +16,18 @@ Each file below is loaded by `src/cad/` and drawn with the same polyline interfa
 | `topo` | GeoJSON contours | `topo/mount-rainier-contours.geojson` | Elevation grid exported 2026-11-25 from the USGS 3DEP Elevation ImageServer (public-domain U.S. Government work) for bbox `-121.805,46.785,-121.675,46.905` at 700×640. 60 m contours were generated here with marching squares and a light Douglas–Peucker simplify, and released CC0. | CC0-1.0 (source data public domain) |
 | `csv` | CSV | `csv/spectrum-waterfall.csv` | Original 180×48 synthetic spectrum table written for this project so the table renderer has ridges to contour. Not an external dataset. | CC0-1.0 |
 
-Total added sample bytes are about 3 MB uncompressed. The PCB samples are not copied again; `?cadtest=pcb` reuses the Gerber zip already embedded for that board, then runs it through the polyline loader.
+## Pre-baked v3 3D fly-through datasets (`data/`)
+
+Lazy-loaded per world at runtime; regenerated offline by scripts in `tools/`.
+
+| id | World | File | Source | Licence |
+|---|---|---|---|---|
+| `wren-v` | PCB Fly-through | `data/wren-v.bin` (412 KB deflated) | CERN WREN-V (`demos/vme-wren/vme-wren.kicad_pcb`, ~70 MB, 12 copper layers, 160×233 mm) from [KiCad/kicad-source-mirror](https://github.com/KiCad/kicad-source-mirror/tree/master/demos/vme-wren) commit `5ca7abf2c1fcfa148d6fb39571fe8205cdaa890c`. Baked with `node tools/bake-wren.mjs` into per-layer tracks, keyhole-slit-stripped & RDP-decimated pours, pads, vias, and silkscreen. | CERN-OHL-W-2.0+ (as stated in `demos/vme-wren/cern-ohl-left.kicad_wks`) |
+| `cern-atlas` | CERN Detector | `data/cern-atlas.bin` (101 KB deflated) | CERN ATLAS ROOT TGeo geometry (`https://root.cern/download/geom/atlas.root`, 4.1 MB, originally from CERN ROOT geometry tutorials / `geometries.tar.gz`). Baked with `node tools/bake-cern.mjs` into 544 unique wireframe shapes and 5,714 instanced placements. | **Unclear / not explicitly stated** on `root.cern/download/geom/`. ROOT itself is LGPL-2.1, while the simplified ATLAS/CMS tutorial `.root` geometry files carry no per-file license header; treat as CERN educational/demo geometry pending upstream license confirmation. |
+| `cern-cms` | CERN Detector (CMS) | `data/cern-cms.bin` (75 KB deflated) | CERN CMS ROOT TGeo geometry (`https://root.cern/download/geom/cms.root`, 1.5 MB). Baked with `node tools/bake-cern.mjs` into 242 unique wireframe shapes and 2,755 instanced placements. | **Unclear / not explicitly stated** (same provenance as `atlas.root` above). |
+| `tables` | Tables | Procedural (0 KB asset) | Procedurally generated numeric/formula spreadsheet sheets rendered with a runtime SDF/canvas glyph atlas. | CC0-1.0 |
+
+Total added sample bytes are about 3 MB uncompressed (v2) plus ~588 KB lazy-loaded binary assets (v3). The PCB samples are not copied again; `?cadtest=pcb` reuses the Gerber zip already embedded for that board, then runs it through the polyline loader.
 
 ## Known gaps
 

@@ -17,5 +17,8 @@
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "playwright-core": "^1.65.1"
+  },
+  "devDependencies": {
+    "jsroot": "^7.12.0"
   }
 }
