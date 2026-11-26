@@ -42,8 +42,8 @@
     backdrop-filter:blur(6px);pointer-events:none;z-index:11;text-align:center}
   body.dragging #drop{display:flex}
 
-  /* ---- Liquid-glass material (reused from PR #4 reference) ---- */
-  .glass{position:relative;isolation:isolate;
+  /* ---- Liquid-glass material (pure CSS backdrop-filter: final on frame 1, zero SVG decode pop) ---- */
+  .glass{position:relative;
     background:linear-gradient(180deg,rgba(var(--glass-tint),.18),rgba(var(--glass-tint),.06) 58%,rgba(var(--glass-tint),.11));
     -webkit-backdrop-filter:blur(18px) saturate(1.85) brightness(1.06);
     backdrop-filter:blur(18px) saturate(1.85) brightness(1.06);
@@ -60,26 +60,31 @@
       radial-gradient(80% 60% at 100% 130%,rgba(255,43,214,.16),transparent 62%)}
   .glass>*{position:relative;z-index:3}
 
-  /* ---- Bottom-center dock: three separate floating liquid-glass pills + fullscreen ---- */
+  /* ---- Bottom-center dock: three separate floating liquid-glass pills + fullscreen ----
+     Never put opacity or filter on #dock or .pill (they create a Backdrop Root that
+     disables backdrop-filter until the transition ends). Show is final on frame 1. */
   #dock{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:6;
-    display:flex;align-items:center;gap:10px;
-    transition:opacity .65s var(--ease2),transform .65s var(--ease2),filter .55s}
-  body.idle #dock, body.hidden #dock{opacity:0;pointer-events:none;filter:blur(10px);transform:translate(-50%,26px) scale(.95)}
+    display:flex;align-items:center;gap:10px}
+  body.idle #dock, body.hidden #dock{pointer-events:none}
   body.hidden #dock *{pointer-events:none!important}
 
   .pill{position:relative;height:48px;border-radius:999px;display:flex;align-items:center}
-  .pill-bg{position:absolute;inset:0;border-radius:999px;pointer-events:none;transition:transform .25s var(--ease),background .25s;
-    background:linear-gradient(180deg,rgba(16,18,32,.48),rgba(10,12,24,.36) 58%,rgba(14,16,30,.44))}
+  .pill-bg{position:absolute;inset:0;border-radius:999px;pointer-events:none;opacity:1;
+    background:linear-gradient(180deg,rgba(16,18,32,.48),rgba(10,12,24,.36) 58%,rgba(14,16,30,.44));
+    transition:background .2s ease}
   .pill:hover .pill-bg,.pill.open .pill-bg{background:linear-gradient(180deg,rgba(26,30,52,.56),rgba(16,20,38,.44) 58%,rgba(22,26,46,.52))}
-  .pill-btn{position:relative;z-index:3;height:48px;padding:0 16px 0 14px;border-radius:999px;
+  .pill-btn{position:relative;z-index:3;height:48px;padding:0 16px 0 14px;border-radius:999px;opacity:1;
     display:flex;align-items:center;gap:8px;font-size:14px;font-weight:500;color:var(--ink);white-space:nowrap}
+  body.idle .pill-bg, body.idle .pill-btn,
+  body.hidden .pill-bg, body.hidden .pill-btn{opacity:0;visibility:hidden;transition:opacity .28s ease-out,visibility 0s linear .28s}
   .pill-fs{width:48px;justify-content:center}
   .pill-fs .pill-btn{width:48px;padding:0;justify-content:center}
 
   .dd-menu{position:absolute;bottom:58px;left:50%;translate:-50% 0;min-width:216px;border-radius:20px;padding:6px;
-    opacity:0;pointer-events:none;transform:scale(.92) translateY(8px);filter:blur(4px);transform-origin:50% 100%;
-    transition:opacity .2s,transform .32s var(--ease),filter .2s;z-index:20}
-  .pill.open .dd-menu{opacity:1;pointer-events:auto;transform:none;filter:none}
+    opacity:0;visibility:hidden;pointer-events:none;transform:translateY(6px);transform-origin:50% 100%;
+    transition:opacity .14s ease-out,transform .18s var(--ease2),visibility 0s linear .14s;z-index:20}
+  .pill.open .dd-menu{opacity:1;visibility:visible;pointer-events:auto;transform:none;
+    transition:opacity .12s ease-out,transform .18s var(--ease2),visibility 0s linear 0s}
   .opt{display:flex;align-items:center;gap:10px;width:100%;height:40px;padding:0 12px;border-radius:13px;font-size:14px;color:var(--ink);text-align:left;transition:background .15s}
   .opt:hover{background:rgba(255,255,255,.12)}
   .opt.sel{background:rgba(255,255,255,.16)}

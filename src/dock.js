@@ -143,10 +143,6 @@ export function mountDock(opts) {
   document.addEventListener('fullscreenchange', renderFs)
   document.addEventListener('webkitfullscreenchange', renderFs)
 
-  // Apply liquid-glass SVG lens refraction to each pill background and dropdown menu.
-  dock.querySelectorAll('.pill-bg').forEach(el => { try { glassify(el) } catch (e) {} })
-  dock.querySelectorAll('.dd-menu').forEach(el => { try { glassify(el) } catch (e) {} })
-
   render()
   const open = new URLSearchParams(location.search).get('open')
   if (open) {
@@ -154,69 +150,4 @@ export function mountDock(opts) {
     if (pill) pill.classList.add('open')
   }
   return {set, get: () => ({...state}), closeMenus, hasOpenMenu, renderFs}
-}
-
-let fid = 0
-function glassify(el) {
-  if (!el || el.dataset.glassed) return
-  el.dataset.glassed = '1'
-  let svgEl = document.getElementById('glass-defs')
-  if (!svgEl) {
-    svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svgEl.id = 'glass-defs'
-    svgEl.setAttribute('width', '0'); svgEl.setAttribute('height', '0')
-    svgEl.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none'
-    svgEl.innerHTML = '<defs></defs>'
-    document.body.appendChild(svgEl)
-  }
-  const defs = svgEl.querySelector('defs')
-  const id = 'lg' + (fid++)
-  const f = document.createElementNS('http://www.w3.org/2000/svg', 'filter')
-  f.id = id
-  f.setAttribute('filterUnits', 'userSpaceOnUse')
-  f.setAttribute('primitiveUnits', 'userSpaceOnUse')
-  f.setAttribute('color-interpolation-filters', 'sRGB')
-  defs.appendChild(f)
-  const scale = +(el.dataset.refract || 24)
-  const upd = () => {
-    const w = Math.max(2, Math.round(el.offsetWidth)), h = Math.max(2, Math.round(el.offsetHeight))
-    if (w < 4 || h < 4 || w * h > 400000) return
-    const r = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, w / 2, h / 2)
-    const bevel = Math.min(+(el.dataset.bevel || 16), w / 2, h / 2)
-    const url = lensMap(w, h, r, bevel)
-    f.setAttribute('x', 0); f.setAttribute('y', 0); f.setAttribute('width', w); f.setAttribute('height', h)
-    f.innerHTML = `<feImage href="${url}" x="0" y="0" width="${w}" height="${h}" result="m" preserveAspectRatio="none"/>
-      <feDisplacementMap in="SourceGraphic" in2="m" scale="${scale}" xChannelSelector="R" yChannelSelector="G"/>`
-  }
-  const base = 'blur(18px) saturate(1.85) brightness(1.06)'
-  el.style.backdropFilter = el.style.webkitBackdropFilter = `url(#${id}) ${base}`
-  upd()
-  let to
-  if (window.ResizeObserver) new ResizeObserver(() => { clearTimeout(to); to = setTimeout(upd, 80) }).observe(el)
-}
-
-function lensMap(w, h, r, bevel) {
-  const c = document.createElement('canvas'); c.width = w; c.height = h
-  const x = c.getContext('2d'); const im = x.createImageData(w, h); const d = im.data
-  const hw = w / 2, hh = h / 2
-  const sd = (px, py) => {
-    const qx = Math.abs(px) - (hw - r), qy = Math.abs(py) - (hh - r)
-    const ox = Math.max(qx, 0), oy = Math.max(qy, 0)
-    return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0) - r
-  }
-  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-    const px = i + .5 - hw, py = j + .5 - hh, dist = -sd(px, py)
-    let dx = 0, dy = 0
-    if (dist < bevel && dist > -1) {
-      const gx = sd(px + 1, py) - sd(px - 1, py), gy = sd(px, py + 1) - sd(px, py - 1)
-      const gl = Math.hypot(gx, gy) || 1
-      const t = 1 - Math.max(0, dist) / bevel
-      const m = t * t * (3 - 2 * t)
-      dx = gx / gl * m; dy = gy / gl * m
-    }
-    const k = (j * w + i) * 4
-    d[k] = 128 + dx * 90; d[k + 1] = 128 + dy * 90; d[k + 2] = 128; d[k + 3] = 255
-  }
-  x.putImageData(im, 0, 0)
-  return c.toDataURL()
 }
