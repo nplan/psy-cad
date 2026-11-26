@@ -185,11 +185,13 @@ export class AudioEngine {
     this.lastPacketT = -1
     this.lastHeard = 0
     this.prevPhase = 0
+    this.smoothPhase = 0
+    this.lastHalfIdx = null
     this.beatCount = 0
     this.glitch = 0
     this.out = {
-      bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false,
-      beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
+      bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false, halfBeat: false,
+      tempoLocked: false, beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
     }
     this.onChange = () => {}
   }
@@ -247,12 +249,12 @@ export class AudioEngine {
     this.origin = 0
     this.haveOrigin = false
     this.lastIdx = null
-    this.env.bass = this.env.mid = this.env.high = 0
+    this.lastHalfIdx = null
     this.peak.bass = this.peak.mid = this.peak.high = 1e-4
     this.rmsPeak = 1e-4
-    this.levelHold = 0
     this.lastPacketT = -1
-    this.beatCount = 0
+    // Keep env, levelHold, drive, smoothPhase, and beatCount continuous so update(dt)
+    // eases them smoothly to rest instead of snapping on stop.
   }
 
   set(kind, label) { this.kind = kind; this.label = label; this.onChange(kind, label) }
@@ -372,13 +374,14 @@ export class AudioEngine {
     this.fluxWin.push(flux)
     if (this.fluxWin.length > 36) this.fluxWin.shift()
     const med = median(this.fluxWin, this.fluxWin.length)
-    const th = med * 1.55 + 0.045
+    const sens = clamp(this.cfg.onsetThreshold ?? 1.5, 0.5, 3.0)
+    const th = med * (1.0 + 0.55 * sens) + 0.032 * sens
     const rising = flux >= this.prevFlux
     this.prevFlux = flux
-    if (p.rms > 8e-5 && rising && flux > th && p.t - this.lastOnsetT > 0.055) {
+    if (p.rms > 8e-5 && rising && flux > th && p.t - this.lastOnsetT > 0.11) {
       this.lastOnsetT = p.t
-      const strength = clamp((flux - th) / (th + med + 0.08), 0.4, 1)
-      this.onsets.push({t: p.t, s: strength})
+      const strength = clamp((flux - th) / (th + med + 0.10), 0.35, 1)
+      this.onsets.push({t: p.t, s: strength, low: bass})
       if (this.onsets.length > 64) this.onsets.shift()
       this.nudgePhase(p.t)
     }
@@ -498,6 +501,13 @@ export class AudioEngine {
     return Math.floor((t - residue) / period + 1e-6)
   }
 
+  halfBeatIndex(t) {
+    const period = this.bpm > 0 ? 30 / this.bpm : 0
+    const residue = this.gridResidue()
+    if (!period || residue == null) return null
+    return Math.floor((t - residue) / period + 1e-6)
+  }
+
   shiftOrigin() { /* grid is derived from onset times; nothing to slide */ }
 
   realignPhase() {
@@ -562,10 +572,10 @@ export class AudioEngine {
   }
 
   update(dt) {
+    dt = Math.max(0, Math.min(0.05, dt))
     this.t += dt
-    dt = Math.max(0, Math.min(0.1, dt))
     const o = this.out
-    let bass = 0, mid = 0, high = 0, kick = 0, beat = false, phase = 0, onsetV = 0
+    let bass = 0, mid = 0, high = 0, kick = 0, beat = false, halfBeat = false, tempoOk = false, onsetV = 0
     const silent = this.kind === 'ambient' || !this.ctx || this.lastPacketT < 0
       || (this.ctx.currentTime - this.lastPacketT > 0.3)
     if (!silent) {
@@ -574,34 +584,62 @@ export class AudioEngine {
       const heard = this.ctx.currentTime - delay + lead
       const s = this.sample(heard)
       bass = s.bass; mid = s.mid; high = s.high
-      const tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
+      tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
       if (tempoOk) {
-        phase = this.phaseAt(heard)
+        const targetPhase = this.phaseAt(heard)
+        const baseRate = this.bpm / 60
+        // Smoothly pull continuous smoothPhase onto the beat grid without ever jumping
+        const rawErr = targetPhase - this.smoothPhase
+        const wrappedErr = rawErr - Math.round(rawErr)
+        const rate = clamp(baseRate + wrappedErr * 2.4, 0.2, baseRate * 1.45)
+        this.smoothPhase = (this.smoothPhase + dt * rate) % 1
+        if (this.smoothPhase < 0) this.smoothPhase += 1
+
         const idx = this.beatIndex(heard)
         if (idx != null && this.lastIdx != null && idx === this.lastIdx + 1) {
           beat = true
           this.beatCount++
         }
         if (idx != null) this.lastIdx = idx
+
+        const hIdx = this.halfBeatIndex(heard)
+        if (hIdx != null && this.lastHalfIdx != null && hIdx === this.lastHalfIdx + 1) {
+          halfBeat = true
+        }
+        if (hIdx != null) this.lastHalfIdx = hIdx
+      } else {
+        this.smoothPhase = (this.smoothPhase + dt * 0.08) % 1
       }
       this.lastHeard = heard
       for (let i = this.onsets.length - 1; i >= 0; i--) {
         const od = heard - this.onsets[i].t
         if (od > 0.2) break
         if (od < 0) continue
-        const period = this.bpm > 0 ? 60 / this.bpm : 0
-        const onGrid = tempoOk && period && Math.min(this.phaseAt(this.onsets[i].t), 1 - this.phaseAt(this.onsets[i].t)) * period < 0.04
-        if (!onGrid) kick = Math.max(kick, this.onsets[i].s * Math.exp(-od / 0.05))
-        if (od < dt + 0.012) onsetV = Math.max(onsetV, this.onsets[i].s)
+        // Only strong low-end onsets drive kick when tempo isn't locked (ignore hi-hat chatter)
+        if (!tempoOk && (this.onsets[i].low || 0) > 0.38 && this.onsets[i].s > 0.55) {
+          kick = Math.max(kick, this.onsets[i].s * 0.8 * Math.exp(-od / 0.08))
+        }
+        if (od < dt + 0.015 && (this.onsets[i].low || 0) > 0.32) {
+          onsetV = Math.max(onsetV, this.onsets[i].s)
+        }
       }
-      if (beat) kick = Math.max(kick, 0.72 + 0.28 * this.conf)
+      if (beat) kick = Math.max(kick, 0.65 + 0.30 * this.conf)
     } else {
-      this.levelHold *= Math.exp(-dt / 0.4)
+      // Smoothly decay envelopes instead of snapping to zero when sound stops
+      const dec = Math.exp(-dt / 0.45)
+      this.env.bass *= dec
+      this.env.mid *= dec
+      this.env.high *= dec
+      bass = this.env.bass
+      mid = this.env.mid
+      high = this.env.high
+      this.levelHold *= Math.exp(-dt / 0.55)
+      this.smoothPhase = (this.smoothPhase + dt * 0.05) % 1
       this.lastHeard = 0
     }
 
     const liveTarget = clamp((this.levelHold - 0.05) / 0.16, 0, 1)
-    const tau = liveTarget > this.drive ? 0.4 : 0.9
+    const tau = liveTarget > this.drive ? 0.55 : 1.05
     this.drive += (liveTarget - this.drive) * (1 - Math.exp(-dt / tau))
     const g = this.drive
     const energy = clamp((bass + mid * 0.85 + high * 0.55) / 1.7, 0, 1)
@@ -609,18 +647,20 @@ export class AudioEngine {
     o.mid = mid * g
     o.high = high * g
     o.energy = energy * g
-    o.kick = Math.max(0, kick) * Math.max(g, this.levelHold > 0.12 ? g : 0)
+    o.kick = Math.max(0, kick) * g
     o.onset = onsetV
-    o.beat = beat && g > 0.28
-    o.beatPhase = g > 0.2 ? phase : (this.t * 0.015) % 1
+    o.beat = beat && g > 0.25
+    o.halfBeat = halfBeat && g > 0.25
+    o.tempoLocked = tempoOk && g > 0.25
+    o.beatPhase = this.smoothPhase
     o.beatCount = this.beatCount
     o.bpm = (this.conf > 0.14 && g > 0.35) ? this.bpm : 0
     o.conf = this.conf
     o.live = g
     o.drive = g
     o.visualDelay = this.visualDelay()
-    const hit = (onsetV > 0.88 && energy > 0.62 && Math.random() < 0.1) ? 0.85 : 0
-    this.glitch = Math.max(this.glitch - dt * 1.4, hit)
+    const hit = (beat && energy > 0.72 && Math.random() < 0.08) ? 0.75 : 0
+    this.glitch = Math.max(this.glitch - dt * 1.6, hit)
     o.glitch = this.glitch
     return o
   }

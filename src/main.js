@@ -254,11 +254,36 @@ function applyPalette(id) {
 }
 applyPalette()
 
+// Exact analytical critically-damped spring (smoothTime ≈ 1-2s settle, zero overshoot, C1 velocity)
+function damp(cur, vel, target, smoothTime, dt) {
+  const omega = 2 / Math.max(0.001, smoothTime)
+  const x = omega * dt
+  const exp = Math.exp(-x)
+  const diff = cur - target
+  const tmp = (vel + omega * diff) * dt
+  return [target + (diff + tmp) * exp, (vel - omega * tmp) * exp]
+}
+
 // ---------------------------------------------------------------- unified state machine
 const S = {
   t: 0, tv: 0, motionT: 0, hue: 0, frames: 0,
-  focus: [0.75, 0.5], focusTarget: [0.75, 0.5],
-  viewScale: 0.6, camYaw: 0, camTilt: 0.14,
+  // Critically-damped motion envelopes (value + velocity)
+  driveS: 0, driveV: 0,
+  energyS: 0, energyV: 0,
+  bassS: 0, bassV: 0,
+  midS: 0, midV: 0,
+  highS: 0, highV: 0,
+  kickS: 0, kickV: 0,
+  // Monotonically integrated oscillator phases (never t * varyingRate)
+  driftPhase: 0, breathePhase: 0, swayPhase: 0,
+  parPhaseX: 0, parPhaseY: 0, tiltPhase: 0,
+  pulsePhase: 0, pulseEnv: 0, pulseTrigId: 0, lastPulseT: -10, pulseCount: 0,
+  // Critically-damped camera & layer parameters
+  focus: [0.75, 0.5], focusVel: [0, 0], focusTarget: [0.75, 0.5], lastFocus: [0.75, 0.5],
+  viewScale: 0.6, viewScaleV: 0,
+  camYaw: 0, camTilt: 0.14, camTiltV: 0,
+  layerSepS: 0.6, layerSepV: 0,
+  parAmpS: 0, parAmpV: 0,
   orbitYaw: 0, sweepClock: 0.5, peelClock: 0, peelActive: 0, peelAmt: 0,
   par: [0, 0], glitch: 0, manualGlitch: 0,
   boardFade: 0, boardFadeTarget: 1, beatsSinceFocus: 0,
@@ -313,7 +338,17 @@ function pickFocus(snap) {
   const ty = clamp(1 - (gy + 0.5) / gh, b.minY, b.maxY)
   const cx = A * 0.5, cy = 0.5
   S.focusTarget = [lerp(cx, tx, cfg.panRange), lerp(cy, ty, cfg.panRange)]
-  if (snap) S.focus = [...S.focusTarget]
+  if (snap) {
+    S.focus = [...S.focusTarget]
+    S.focusVel = [0, 0]
+    S.lastFocus = [...S.focusTarget]
+    S.viewScale = baseScale
+    S.viewScaleV = 0
+    S.camTilt = cfg.stackTilt * 0.94
+    S.camTiltV = 0
+    S.layerSepS = cfg.layerSep * 0.76
+    S.layerSepV = 0
+  }
 }
 
 function activeLayerSlots() {
@@ -331,22 +366,41 @@ let audioRecorder = null
 let audioOverride = null
 
 function update(dt, audioDt = dt) {
+  dt = clamp(dt, 0, 0.05)
+  audioDt = clamp(audioDt, 0, 0.05)
   S.t += dt
   S.frames++
   const raw = audioOverride ? audioOverride : audio.update(audioDt)
   const gain = cfg.audioGain
-  const drive = clamp(raw.drive * clamp(gain, 0, 1.5), 0, 1)
-  const bass = clamp(raw.bass * gain * cfg.bassReact, 0, 2.2)
-  const mid = clamp(raw.mid * gain * cfg.midReact, 0, 2.2)
-  const high = clamp(raw.high * gain * cfg.highReact, 0, 2.2)
-  const kick = clamp(raw.kick * gain * cfg.beatPunch, 0, 2.4)
-  const energy = clamp(raw.energy * gain, 0, 2.0)
+  const driveRaw = clamp(raw.drive * clamp(gain, 0, 1.5), 0, 1)
+  const bassRaw = clamp(raw.bass * gain * cfg.bassReact, 0, 1.6)
+  const midRaw = clamp(raw.mid * gain * cfg.midReact, 0, 1.6)
+  const highRaw = clamp(raw.high * gain * cfg.highReact, 0, 1.6)
+  const kickRaw = clamp(raw.kick * gain * cfg.beatPunch, 0, 1.6)
+  const energyRaw = clamp(raw.energy * gain, 0, 1.5)
+
+  // Critically-damped smoothing (~1.3-1.6s on motion drive/energy) prevents any
+  // jump or fast-forward across music start, stop, tempo lock, or unlock.
+  ;[S.driveS, S.driveV] = damp(S.driveS, S.driveV, driveRaw, 1.45, dt)
+  ;[S.energyS, S.energyV] = damp(S.energyS, S.energyV, energyRaw, 1.35, dt)
+  ;[S.bassS, S.bassV] = damp(S.bassS, S.bassV, bassRaw, 0.45, dt)
+  ;[S.midS, S.midV] = damp(S.midS, S.midV, midRaw, 0.45, dt)
+  ;[S.highS, S.highV] = damp(S.highS, S.highV, highRaw, 0.40, dt)
+  ;[S.kickS, S.kickV] = damp(S.kickS, S.kickV, kickRaw, 0.28, dt)
+
+  const drive = clamp(S.driveS, 0, 1)
+  const energy = clamp(S.energyS, 0, 1.5)
+  const bass = clamp(S.bassS, 0, 1.6)
+  const mid = clamp(S.midS, 0, 1.6)
+  const high = clamp(S.highS, 0, 1.6)
+  const kick = clamp(S.kickS, 0, 1.6)
 
   if (audioRecorder) {
     audioRecorder.push({
       t: audio.ctx ? audio.ctx.currentTime : S.t,
       bass: raw.bass, mid: raw.mid, high: raw.high, energy: raw.energy,
-      kick: raw.kick, onset: raw.onset, beat: raw.beat,
+      kick: raw.kick, onset: raw.onset, beat: raw.beat, halfBeat: !!raw.halfBeat,
+      tempoLocked: !!raw.tempoLocked,
       beatPhase: raw.beatPhase, beatCount: raw.beatCount, bpm: raw.bpm,
       conf: raw.conf, live: raw.live, drive: raw.drive, glitch: raw.glitch,
     })
@@ -354,20 +408,52 @@ function update(dt, audioDt = dt) {
 
   const idleScale = cfg.idleMotion * cfg.idleSpeed
   const motion = Math.max(drive, idleScale * 0.45)
-  S.motionT += dt * (0.18 * idleScale + 0.95 * drive)
-  S.tv += dt * (0.12 * Math.max(0.15, idleScale) + 0.95 * drive)
+  S.motionT += dt * clamp(0.18 * idleScale + 0.85 * drive, 0, 1.2)
+  S.tv += dt * clamp(0.12 * Math.max(0.15, idleScale) + 0.85 * drive, 0, 1.2)
+
+  // Beat-synced, rate-capped trace pulse scheduler (beats or at most half-beats,
+  // never high-band chatter; strictly respects pulseRateCap & minimum pulse spacing).
+  const rateCap = clamp(cfg.pulseRateCap ?? 1.5, 0.25, 4.0)
+  const minSpacing = Math.max(0.22, 1.0 / rateCap)
+  const sincePulse = S.t - S.lastPulseT
+  let pulseTriggered = false
+  if (cfg.pulseStrength > 0.005 || cfg.netFlash > 0.005) {
+    if (driveRaw > 0.22 && sincePulse >= minSpacing) {
+      const allowHalf = raw.halfBeat && raw.tempoLocked && rateCap >= 2.2
+      const unlockedBassHit = !raw.tempoLocked && raw.onset > 0.55 && raw.bass > 0.35
+      if (raw.beat || allowHalf || unlockedBassHit) {
+        S.lastPulseT = S.t
+        S.pulseTrigId++
+        S.pulseCount++
+        S.pulseEnv = 1.0
+        pulseTriggered = true
+      }
+    } else if (driveRaw < 0.08 && cfg.idleMotion > 0.1 && cfg.pulseStrength > 0.05 && sincePulse >= 3.5) {
+      S.lastPulseT = S.t
+      S.pulseTrigId++
+      S.pulseEnv = 0.26 * cfg.idleMotion
+      pulseTriggered = true
+    }
+  }
+  if (!pulseTriggered) {
+    S.pulseEnv *= Math.exp(-dt / 0.58)
+    if (S.pulseEnv < 0.002) S.pulseEnv = 0
+  }
+  // Strictly monotonic phase integration for pulses (never uTime * varyingSpeed)
+  const pulseRate = clamp(cfg.pulseSpeed * (0.55 + 0.75 * drive) * 2.2, 0, 8.0)
+  S.pulsePhase = (S.pulsePhase + dt * pulseRate) % 6283.185
 
   const gTarget = Math.max(raw.glitch * gain, S.manualGlitch > 0 ? 1 : 0) * cfg.glitch * Math.max(drive, S.manualGlitch > 0 ? 1 : 0)
   S.manualGlitch = Math.max(0, S.manualGlitch - dt)
-  S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 10 : 2.4), 0, 1)
+  S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 8 : 2.4), 0, 1)
 
-  S.hue += dt * cfg.hueDrift * (0.04 * idleScale + 0.16 * drive * (0.35 + mid))
+  S.hue += dt * clamp(cfg.hueDrift * (0.04 * idleScale + 0.14 * drive * (0.35 + 0.65 * mid)), 0, 0.8)
 
   // Touring focus jumps on beats (and very gently on idle timer)
   if (cfg.panSpeed > 0.01 && cfg.panRange > 0.01) {
     if (raw.beat && drive > 0.35 && cfg.beatJump > 0.02) {
       S.beatsSinceFocus++
-      const threshold = Math.max(4, Math.round(lerp(28, 6, cfg.beatJump))) + (hash(S.t) * 6 | 0)
+      const threshold = Math.max(6, Math.round(lerp(28, 8, cfg.beatJump))) + (hash(S.t) * 6 | 0)
       if (S.beatsSinceFocus >= threshold) {
         S.beatsSinceFocus = 0
         pickFocus(false)
@@ -377,46 +463,66 @@ function update(dt, audioDt = dt) {
     }
   }
 
-  const panRate = cfg.panSpeed * (0.06 * idleScale + 0.42 * drive * (0.35 + energy))
-  const fk = clamp(dt * panRate, 0, 1)
-  S.focus[0] += (S.focusTarget[0] - S.focus[0]) * fk
-  S.focus[1] += (S.focusTarget[1] - S.focus[1]) * fk
+  // Critically-damped focus touring (smooth glide, bounded velocity)
+  const panSmooth = clamp(1.2 / Math.max(0.08, cfg.panSpeed * (0.12 * idleScale + 0.45 * drive * (0.45 + 0.55 * energy))), 1.1, 8.0)
+  ;[S.focus[0], S.focusVel[0]] = damp(S.focus[0], S.focusVel[0], S.focusTarget[0], panSmooth, dt)
+  ;[S.focus[1], S.focusVel[1]] = damp(S.focus[1], S.focusVel[1], S.focusTarget[1], panSmooth, dt)
+  S.focusVel[0] = clamp(S.focusVel[0], -0.45, 0.45)
+  S.focusVel[1] = clamp(S.focusVel[1], -0.45, 0.45)
 
-  // Rigid zoom + breathing + beat zoom punch
+  // Monotonically integrated oscillator phases (strictly bounded angular speed)
+  const breatheRate = clamp(0.24 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive)), 0, 0.6)
+  S.breathePhase = (S.breathePhase + dt * breatheRate) % 6283.185
+
+  const swayRate = clamp(0.18 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive)), 0, 0.5)
+  S.swayPhase = (S.swayPhase + dt * swayRate) % 6283.185
+
+  const driftRate = clamp(cfg.driftSpeed * (0.18 * cfg.idleSpeed + 0.42 * Math.max(0.15, drive)), 0, 1.5)
+  S.driftPhase = (S.driftPhase + dt * driftRate) % 6283.185
+
+  S.parPhaseX = (S.parPhaseX + dt * clamp(0.16 * (0.5 + 0.8 * drive), 0, 0.4)) % 6283.185
+  S.parPhaseY = (S.parPhaseY + dt * clamp(0.12 * (0.5 + 0.8 * drive), 0, 0.35)) % 6283.185
+  S.tiltPhase = (S.tiltPhase + dt * 0.21) % 6283.185
+
+  // Rigid zoom + breathing + subtle beat zoom (critically damped)
   if (board) {
     const A = board.bd.aspect
     const sA = screenAspect()
     const baseScale = computeViewScale(A, sA)
-    const breathe = Math.sin(S.t * 0.24 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive)))
+    const breathe = Math.sin(S.breathePhase)
     const scaleMod = 1.0
-      - cfg.zoomBreathe * 0.32 * breathe * (0.35 * cfg.idleMotion + 0.65 * drive)
+      - cfg.zoomBreathe * 0.30 * breathe * (0.35 * cfg.idleMotion + 0.65 * drive)
       - cfg.beatZoom * kick
-      - 0.022 * bass * Math.min(1, cfg.zoomBreathe * 2.5 + 0.25)
-    const zTarget = baseScale * clamp(scaleMod, 0.55, 1.35)
-    S.viewScale += (zTarget - S.viewScale) * (1 - Math.exp(-dt / 0.22))
+      - 0.014 * bass * Math.min(1, cfg.zoomBreathe * 2.0 + 0.20)
+    const zTarget = baseScale * clamp(scaleMod, 0.60, 1.30)
+    ;[S.viewScale, S.viewScaleV] = damp(S.viewScale, S.viewScaleV, zTarget, 0.55, dt)
   }
 
   // Rigid rotation + gentle sway + 3D stack orbit
   const baseRot = cfg.rotation * Math.PI / 180
   const swayRad = cfg.rotSway * Math.PI / 180
-  const sway = swayRad * Math.sin(S.t * 0.18 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive))) * (0.35 * cfg.idleMotion + 0.65 * drive)
-  const orbitRate = cfg.stackOrbit * smoothstep(0.05, 0.4, cfg.stackTilt) * (0.08 * idleScale + 0.28 * drive * (0.4 + energy))
+  const sway = swayRad * Math.sin(S.swayPhase) * (0.35 * cfg.idleMotion + 0.65 * drive)
+  const orbitRate = clamp(cfg.stackOrbit * smoothstep(0.05, 0.4, cfg.stackTilt) * (0.08 * idleScale + 0.24 * drive * (0.4 + 0.6 * energy)), 0, 0.9)
   S.orbitYaw += dt * orbitRate
   S.camYaw = baseRot + sway + S.orbitYaw
 
-  const tiltTarget = cfg.stackTilt * 0.94 + cfg.stackTilt * 0.04 * Math.sin(S.t * 0.21) * motion
-  S.camTilt += (tiltTarget - S.camTilt) * (1 - Math.exp(-dt / 0.18))
+  const tiltTarget = cfg.stackTilt * 0.94 + cfg.stackTilt * 0.04 * Math.sin(S.tiltPhase) * motion
+  ;[S.camTilt, S.camTiltV] = damp(S.camTilt, S.camTiltV, tiltTarget, 1.1, dt)
 
-  // Layer XY parallax offset (strictly rigid translation per layer)
-  const parAmp = 0.011 * cfg.layerOffset * (0.4 + 0.6 * drive + 0.2 * bass) * S.viewScale
-  S.par = [Math.cos(S.t * 0.16 * (0.5 + drive)) * parAmp, Math.sin(S.t * 0.12 * (0.5 + drive)) * parAmp]
+  // Critically-damped layer separation & XY parallax offset (strictly rigid translation per layer)
+  const sepTarget = cfg.layerSep * (0.76 + 0.20 * drive + 0.10 * bass + 0.06 * kick)
+  ;[S.layerSepS, S.layerSepV] = damp(S.layerSepS, S.layerSepV, sepTarget, 1.0, dt)
 
-  // Sweep highlight position
-  S.sweepClock += dt * cfg.sweepSpeed * (0.14 * idleScale + 0.55 * drive * (0.45 + 0.4 * mid))
+  const parAmpTarget = 0.011 * cfg.layerOffset * (0.4 + 0.55 * drive + 0.14 * bass) * S.viewScale
+  ;[S.parAmpS, S.parAmpV] = damp(S.parAmpS, S.parAmpV, parAmpTarget, 1.2, dt)
+  S.par = [Math.cos(S.parPhaseX) * S.parAmpS, Math.sin(S.parPhaseY) * S.parAmpS]
 
-  // Peel cycle
+  // Sweep highlight position (smoothly integrated)
+  S.sweepClock += dt * clamp(cfg.sweepSpeed * (0.14 * idleScale + 0.48 * drive * (0.45 + 0.35 * mid)), 0, 1.5)
+
+  // Peel cycle (smoothly integrated)
   const slots = activeLayerSlots()
-  S.peelClock += dt * cfg.peelSpeed * (0.18 * idleScale + 0.45 * drive)
+  S.peelClock += dt * clamp(cfg.peelSpeed * (0.18 * idleScale + 0.40 * drive), 0, 1.2)
   const pPos = S.peelClock % slots.length
   const pIdx = Math.floor(pPos)
   const pFrac = pPos - pIdx
@@ -437,12 +543,12 @@ function render(a) {
   const {raw, drive, bass, mid, high, kick, energy} = a
 
   const b = focusBounds(A, sA, S.viewScale, S.camYaw, S.camTilt)
-  const driftPhase = S.t * cfg.driftSpeed * (0.18 * cfg.idleSpeed + 0.48 * Math.max(0.15, drive))
   const driftR = cfg.driftAmount * S.viewScale * (0.45 * cfg.idleMotion + 0.55 * Math.max(0.25, drive))
-  const fx0 = lerp(A * 0.5, S.focus[0], cfg.panRange) + Math.cos(driftPhase) * driftR
-  const fy0 = lerp(0.5, S.focus[1], cfg.panRange) + Math.sin(driftPhase * 0.77) * driftR * 0.8
+  const fx0 = lerp(A * 0.5, S.focus[0], cfg.panRange) + Math.cos(S.driftPhase) * driftR
+  const fy0 = lerp(0.5, S.focus[1], cfg.panRange) + Math.sin(S.driftPhase * 0.77) * driftR * 0.8
   const fx = cfg.zoom >= 1.0 ? clamp(fx0, b.minX, b.maxX) : lerp(A * 0.5, clamp(fx0, b.minX, b.maxX), 0.35)
   const fy = cfg.zoom >= 1.0 ? clamp(fy0, b.minY, b.maxY) : lerp(0.5, clamp(fy0, b.minY, b.maxY), 0.35)
+  S.lastFocus = [fx, fy]
 
   const FL = 2.4
   const tiltComp = lerp(1.0, Math.cos(S.camTilt * 0.52), 0.65)
@@ -454,6 +560,9 @@ function render(a) {
   const sweepPos = lerp(-sweepSpan, sweepSpan, ping)
   const swAng = cfg.sweepAngle * Math.PI / 180
   const sweepDir = [Math.cos(swAng), Math.sin(swAng)]
+
+  const mb = clamp(cfg.musicBrightness ?? 0.35, 0, 1.5)
+  const pStr = cfg.pulseStrength <= 0.005 ? 0 : cfg.pulseStrength * (0.55 + 0.45 * drive + 0.15 * mb * mid)
 
   const U = {
     uTime: S.tv,
@@ -467,24 +576,27 @@ function render(a) {
     uGlitch: S.glitch,
     uFillLod: Math.max(1, Math.log2(board.bd.W / Math.max(1, board.bd.info.widthMm) * 1.1)),
     uHollow: board.bd.info.hasPours ? 1.0 : 0.0,
-    uDecay: clamp(cfg.trails * 0.92, 0, 0.92),
+    uDecay: clamp(cfg.trails * 0.90, 0, 0.90),
     uTrailShift: cfg.trailShift,
     uHue: cfg.hueShift + S.hue,
-    uIntensity: cfg.intensity * (0.86 + 0.22 * drive + 0.08 * bass),
+    uIntensity: cfg.intensity * (0.92 + mb * (0.18 * drive + 0.08 * bass)),
     uBoardFade: S.boardFade,
     uDrive: drive,
     uIdleMotion: cfg.idleMotion,
     uInners: Math.min(3, board.bd.info.inner || 0),
+    uMusicBright: mb,
     uViewScale: S.viewScale,
     uCamYaw: S.camYaw,
     uCamTilt: S.camTilt,
     uCamDist: camDist,
-    uLayerSep: cfg.layerSep * (0.72 + 0.28 * drive + 0.16 * bass + 0.12 * kick),
+    uLayerSep: S.layerSepS,
     uPeelAmt: S.peelAmt,
     uPeelActive: S.peelActive,
     uPeelDim: cfg.peelDim,
-    uPulseStrength: cfg.pulseStrength * (0.55 + 0.45 * drive + 0.25 * mid),
-    uPulseSpeed: cfg.pulseSpeed * (0.42 + 0.58 * drive),
+    uPulseStrength: pStr,
+    uPulsePhase: S.pulsePhase,
+    uPulseEnv: S.pulseEnv,
+    uPulseTrigId: S.pulseTrigId,
     uPulseWidth: cfg.pulseWidth,
     uNetFlash: cfg.netFlash,
     uSparkle: cfg.sparkle,
@@ -504,14 +616,16 @@ function render(a) {
   }
 
   scene.render(U, {
-    uChroma: cfg.chroma * 0.5 * (1 + 0.25 * kick + 0.2 * high),
+    uChroma: cfg.chroma * 0.5 * (1 + 0.16 * mb * kick + 0.14 * mb * high),
     uExposure: cfg.exposure,
+    uExposureClamp: cfg.exposureClamp ?? 0.82,
     uSaturation: cfg.saturation,
     uTime: S.t,
     uGlitch: S.glitch,
     uKick: kick,
-    uBloom: cfg.bloom * (0.8 + 0.25 * drive + 0.12 * bass),
+    uBloom: cfg.bloom * (0.85 + mb * (0.24 * drive + 0.10 * bass)),
     uBloomThr: cfg.bloomThreshold,
+    uMusicBright: mb,
     uGrain: cfg.grain * (1 + 0.25 * (1 - drive)),
     uScanlines: cfg.scanlines,
     uVignette: cfg.vignette,
@@ -534,11 +648,14 @@ function resize() {
 }
 
 let last = performance.now(), ftAvg = 16, perfT = 0, meterTick = 0
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) last = performance.now()
+})
 function frame(now) {
   const rawDt = Math.max(0, (now - last) / 1000), dt = Math.min(0.05, rawDt)
   last = now
   if (!renderHeld) {
-    const a = update(dt, Math.min(0.5, rawDt))
+    const a = update(dt, dt)
     render(a)
     if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label)
     ftAvg = lerp(ftAvg, dt * 1000, 0.05)
@@ -699,7 +816,7 @@ window.__viz = {
   async setCadType(typeId, opts) { await selectCadType(typeId, null, opts) },
   async setSample(id) { await selectSampleById(id, {fast: true}) },
   setPanel(on) { togglePanel(on) },
-  setIdle(on) { document.body.classList.toggle('idle', !!on) },
+  setIdle(on) { clearTimeout(idleT); document.body.classList.toggle('idle', !!on) },
   async playAudioBase64(b64, label = 'SYNTH') {
     const bin = atob(b64), u8 = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i)

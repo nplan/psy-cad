@@ -20,10 +20,10 @@ mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
 export const FS_SCENE = COMMON + `
 uniform float uTime, uBeat, uBeatN, uBass, uMid, uHigh, uKick, uEnergy, uGlitch;
 uniform float uFillLod, uHollow, uDecay, uTrailShift, uHue, uAspect, uIntensity, uBoardFade;
-uniform float uDrive, uIdleMotion, uInners;
+uniform float uDrive, uIdleMotion, uInners, uMusicBright;
 uniform float uViewScale, uCamYaw, uCamTilt, uCamDist;
 uniform float uLayerSep, uPeelAmt, uPeelActive, uPeelDim;
-uniform float uPulseStrength, uPulseSpeed, uPulseWidth, uNetFlash, uSparkle;
+uniform float uPulseStrength, uPulsePhase, uPulseEnv, uPulseTrigId, uPulseWidth, uNetFlash, uSparkle;
 uniform float uSweepStrength, uSweepPos, uSweepWidth;
 uniform float uFlicker;
 uniform vec2 uFocus, uPar, uSweepDir;
@@ -46,25 +46,25 @@ float hueAt(vec2 b){ return .5 + .5 * sin(uHue + b.x * 2.3 + b.y * 3.1); }
 float driveGate(){ return smoothstep(.08, .48, uDrive); }
 
 float netFlash(float id, float salt){
-  if (uNetFlash < .005) return 0.;
-  float prob = clamp((.03 + .09 * uKick) * uNetFlash, 0., .75);
-  float pick = step(h11(floor(id * 997.) * .0137 + uBeatN * 1.37 + salt), prob);
-  return pick * exp(-uBeat * 3.0) * driveGate() * min(1.8, .65 + .6 * uNetFlash);
+  if (uNetFlash < .005 || uPulseEnv < .005) return 0.;
+  float prob = clamp((.025 + .06 * uPulseEnv) * uNetFlash, 0., .45);
+  float pick = step(h11(floor(id * 997.) * .0137 + uPulseTrigId * 1.37 + salt), prob);
+  return pick * uPulseEnv * driveGate() * min(1.2, .45 + .5 * uNetFlash) * (.35 + .65 * uMusicBright);
 }
 
 float pulseAt(float ph, float id){
-  if (uPulseStrength < .005) return 0.;
-  float spd = (1.5 + 2.3 * h11(id * 91.3)) * uPulseSpeed;
-  float actProb = clamp(mix(.08 * uIdleMotion, .62, uDrive) + uPulseStrength * .16, 0., .95);
-  float act = step(h11(floor(id * 997.) * .031 + floor(uBeatN * .5) * 1.37), actProb);
-  float sharp = mix(30., 4.5, clamp(uPulseWidth, 0., 1.));
-  return pow(max(0., cos(ph - uTime * spd)), sharp) * act * uPulseStrength;
+  if (uPulseStrength < .005 || uPulseEnv < .005) return 0.;
+  float rate = .75 + .55 * h11(id * 91.3);
+  float actProb = clamp(mix(.06 * uIdleMotion, .26, uDrive) + min(.12, uPulseStrength * .06), 0., .52);
+  float act = step(h11(floor(id * 997.) * .031 + uPulseTrigId * 1.73), actProb);
+  float sharp = mix(28., 5.5, clamp(uPulseWidth, 0., 1.));
+  return pow(max(0., cos(ph - uPulsePhase * rate)), sharp) * act * uPulseEnv * uPulseStrength;
 }
 
 float flick(float salt){
   if (uFlicker < .005) return 1.;
-  float gate = step(.972 - .05 * uGlitch, h11(floor(uTime * 5.) + salt));
-  return 1. - min(.85, uFlicker * gate * .45 * max(uDrive, uIdleMotion * .3));
+  float gate = step(.975 - .04 * uGlitch, h11(floor(uTime * 3.5) + salt));
+  return 1. - min(.65, uFlicker * gate * .32 * max(uDrive, uIdleMotion * .25));
 }
 
 float sweepBoost(vec2 b){
@@ -72,7 +72,7 @@ float sweepBoost(vec2 b){
   float d = abs(dot(b - vec2(uAspect * .5, .5), uSweepDir) - uSweepPos);
   float w = max(.025, uSweepWidth * .38);
   float band = exp(-(d * d) / (w * w));
-  return 1. + band * uSweepStrength * (.48 + .55 * uDrive + .35 * uMid);
+  return 1. + band * uSweepStrength * (.36 + .34 * uMusicBright * (uDrive + .5 * uMid));
 }
 
 vec3 topLayer(vec2 b){
@@ -81,13 +81,13 @@ vec3 topLayer(vec2 b){
   vec4 C = T(uC0, b) * hollow(uC0, b), N = T(uN, b), P = T(uC4, b);
   float id = N.r, fl = netFlash(id, 0.), pk = pulseAt(ph, id);
   vec3 cT = mix(uCTopA, uCTopB, hueAt(b));
-  float base = .40 + .20 * uKick + .12 * uBass;
-  vec3 col = C.r * uShow0.x * cT * (base + 2.2 * pk + 1.65 * fl);
-  float spGate = clamp(.992 - .065 * uHigh * uDrive * max(.4, uSparkle), .72, .995);
-  float sp = step(spGate, h21(floor(b * vec2(180.)) + floor(uTime * 4.)));
-  col += C.g * uShow1.w * uCPad * (.30 + 1.15 * fl + 1.15 * sp * uHigh * uSparkle + .22 * uKick);
-  col += C.b * uShow1.z * cT * (.35 + .7 * fl);
-  col += P.g * uShow1.z * cT * .05;
+  float base = .38 + uMusicBright * (.12 * uKick + .08 * uBass);
+  vec3 col = C.r * uShow0.x * cT * (base + 1.85 * pk + .90 * fl);
+  float spGate = clamp(.994 - .045 * uHigh * uDrive * max(.35, uSparkle), .82, .996);
+  float sp = step(spGate, h21(floor(b * vec2(180.)) + uPulseTrigId * .7));
+  col += C.g * uShow1.w * uCPad * (.26 + .65 * fl + .55 * sp * uHigh * uSparkle * (.25 + .75 * uMusicBright) + .12 * uMusicBright * uKick);
+  col += C.b * uShow1.z * cT * (.30 + .45 * fl);
+  col += P.g * uShow1.z * cT * .045;
   return col * insideB(b) * flick(1.) * sweepBoost(b);
 }
 
@@ -97,9 +97,9 @@ vec3 botLayer(vec2 b){
   vec4 C = T(uC1, b) * hollow(uC1, b), N = T(uN, b);
   float id = N.g, fl = netFlash(id, 7.), pk = pulseAt(ph + 1.3, id + .37);
   vec3 cB = mix(uCBotA, uCBotB, 1. - hueAt(b));
-  vec3 col = C.r * cB * (.36 + .16 * uKick + .10 * uBass + 2.0 * pk + 1.5 * fl);
-  col += C.g * uShow1.w * cB * (.24 + .8 * fl);
-  col += C.b * uShow1.z * cB * (.32 + .6 * fl);
+  vec3 col = C.r * cB * (.32 + uMusicBright * (.10 * uKick + .07 * uBass) + 1.65 * pk + .80 * fl);
+  col += C.g * uShow1.w * cB * (.20 + .50 * fl);
+  col += C.b * uShow1.z * cB * (.28 + .40 * fl);
   return col * uShow0.y * insideB(b) * flick(2.) * sweepBoost(b);
 }
 
@@ -107,32 +107,35 @@ vec3 innerLayer(vec2 b, int k){
   if (float(k) + .5 > uInners) return vec3(0.);
   vec4 C = T(uC2, b) * hollow(uC2, b), N = T(uN, b);
   float m = k == 0 ? C.r : k == 1 ? C.g : C.b;
-  float saw = fract(N.a - uTime * .22 * uPulseSpeed + float(k) * .31);
-  float pw = mix(.92, .62, clamp(uPulseWidth, 0., 1.));
-  float actProb = clamp(.10 * uIdleMotion + .55 * uDrive + uPulseStrength * .12, 0., .95);
-  float pk = smoothstep(pw, 1., saw) * step(h11(floor(N.b * 997.) * .07 + floor(uBeatN * .25) + float(k)), actProb) * uPulseStrength;
+  float pk = 0.;
+  if (uPulseStrength >= .005 && uPulseEnv >= .005) {
+    float saw = fract(N.a - uPulsePhase * .14 + float(k) * .31);
+    float pw = mix(.92, .65, clamp(uPulseWidth, 0., 1.));
+    float actProb = clamp(.06 * uIdleMotion + .24 * uDrive + min(.10, uPulseStrength * .05), 0., .50);
+    pk = smoothstep(pw, 1., saw) * step(h11(floor(N.b * 997.) * .07 + uPulseTrigId * 1.13 + float(k)), actProb) * uPulseEnv * uPulseStrength;
+  }
   float fl = netFlash(N.b + float(k) * .13, 3. + float(k));
   vec3 c = mix(uCInA, uCInB, float(k) * .5);
   float via = T(uC3, b).b;
-  return m * (1. - .82 * via) * c * (.32 + .10 * uBass + 1.45 * pk + .95 * fl) * uShow0.z * insideB(b) * flick(3. + float(k)) * sweepBoost(b);
+  return m * (1. - .82 * via) * c * (.28 + .07 * uMusicBright * uBass + 1.25 * pk + .50 * fl) * uShow0.z * insideB(b) * flick(3. + float(k)) * sweepBoost(b);
 }
 
 vec3 silkLayer(vec2 b, int side){
   vec4 C = T(uC3, b);
   float m = side == 0 ? C.r : C.g;
   float w = side == 0 ? 1.0 : 0.65;
-  return m * w * uCSilk * (.24 + .20 * uKick * uDrive) * uShow0.w * insideB(b) * flick(5.) * sweepBoost(b);
+  return m * w * uCSilk * (.22 + .12 * uMusicBright * uKick * uDrive) * uShow0.w * insideB(b) * flick(5.) * sweepBoost(b);
 }
 
 vec3 drillLayer(vec2 b){
   vec4 C = T(uC3, b) * hollow(uC3, b);
-  float spGate = clamp(.92 - .26 * uHigh * uDrive * max(.4, uSparkle), .5, .96);
-  float sp = step(spGate, h21(floor(b * vec2(120.)) + floor(uBeatN)));
-  return C.b * uCVia * (.44 + 1.3 * sp * uHigh * uSparkle + .48 * uKick) * uShow1.x * insideB(b);
+  float spGate = clamp(.94 - .16 * uHigh * uDrive * max(.35, uSparkle), .70, .97);
+  float sp = step(spGate, h21(floor(b * vec2(120.)) + uPulseTrigId));
+  return C.b * uCVia * (.38 + uMusicBright * (.22 * uKick + .60 * sp * uHigh * uSparkle)) * uShow1.x * insideB(b);
 }
 
 vec3 edgeLayer(vec2 b){
-  return T(uC4, b).r * uCEdge * (.66 + .32 * uKick) * uShow1.y * insideB(b) * sweepBoost(b);
+  return T(uC4, b).r * uCEdge * (.58 + .18 * uMusicBright * uKick) * uShow1.y * insideB(b) * sweepBoost(b);
 }
 
 bool hitPlane(vec3 ro, vec3 rd, float z, out vec2 b, out float fog){
@@ -247,17 +250,24 @@ void main(){ vec2 uv = gl_FragCoord.xy/uRes;
 
 export const FS_COMP = COMMON + `
 uniform sampler2D uFb, uB1, uB2;
-uniform float uChroma, uExposure, uSaturation, uTime, uGlitch, uKick, uBloom, uGrain, uScanlines, uVignette;
+uniform float uChroma, uExposure, uExposureClamp, uSaturation, uTime, uGlitch, uKick, uBloom, uMusicBright, uGrain, uScanlines, uVignette;
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, c = uv - .5;
   float r2 = dot(c, c);
-  float ch = uChroma * (.0022 + .012 * r2);
+  float ch = uChroma * (.0022 + .012 * r2) * (1. + uGlitch * .85);
   vec2 off = normalize(c + 1e-5) * ch;
   vec3 col = vec3(texture(uFb, uv + off).r, texture(uFb, uv).g, texture(uFb, uv - off).b);
   vec3 bl = texture(uB1, uv).rgb + texture(uB2, uv).rgb * 1.05;
-  col += bl * (1. + .24 * uKick) * uBloom;
-  if (uGlitch > .05) col *= 1. + uGlitch * .45;
+  col += bl * (1. + .12 * uMusicBright * uKick) * uBloom;
   col = 1. - exp(-col * uExposure);
+  // Color-preserving C1 soft-knee exposure ceiling so overlapping traces never wash out white
+  float lim = clamp(uExposureClamp, 0.50, 1.00);
+  float peak = max(max(col.r, col.g), col.b);
+  if (peak > 1e-4) {
+    float knee = lim * 0.65;
+    float softPeak = peak <= knee ? peak : knee + (lim - knee) * tanh((peak - knee) / max(0.05, lim - knee));
+    col *= softPeak / peak;
+  }
   float lum = dot(col, vec3(.2126, .7152, .0722));
   col = mix(vec3(lum), col, uSaturation);
   float vig = smoothstep(1.25, .26, length(c * vec2(1., 1.08)) * 1.12);
