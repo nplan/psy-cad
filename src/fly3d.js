@@ -2,7 +2,7 @@
 //  FLY3D — Shared WebGL2 3D fly-through math, decompression, and instanced shaders
 //  (thick near-clipped 3D lines, instanced rigid-body wireframes, SDF pads/quads, SDF glyphs)
 // =====================================================================================
-import {inflateSync} from 'fflate'
+import {inflateSync, unzlibSync} from 'fflate'
 
 /** Inflate a 'PSYZ' binary container produced by tools/bake-*.mjs */
 export function unpackPsyz(arrayBuffer) {
@@ -12,7 +12,9 @@ export function unpackPsyz(arrayBuffer) {
   }
   const dv = new DataView(arrayBuffer)
   const rawLen = dv.getUint32(4, true)
-  const out = inflateSync(u8.subarray(12), new Uint8Array(rawLen))
+  const payload = u8.subarray(12)
+  const inflate = payload[0] === 0x78 ? unzlibSync : inflateSync
+  const out = inflate(payload, new Uint8Array(rawLen))
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)
 }
 
@@ -104,6 +106,7 @@ export function mat4Plane(tx, ty, tz, rotZ = 0, sx = 1, sy = 1, sz = 1) {
 
 const LINE_HELPERS = `
 #define TAU 6.28318530718
+uniform float uPulseCap;
 float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
 
 // Palette role selector (0..7) mapped cleanly to the 6 original Psy-CAD palettes
@@ -127,7 +130,7 @@ float beatAccent(float seed, float worldZ, float beatPhase, float beatTotal, flo
   float pick = step(0.86, h11(floor(seed * 997.0) * 0.017 + floor(beatN) * 1.37));
   float flash = pick * exp(-beatPhase * 4.2) * gate * (0.55 + 0.35 * kick) * waveAmt;
   // Soft cap so combined boost never washes out the scene
-  return min(1.25, waveBoost + flash);
+  return min(uPulseCap, waveBoost + flash);
 }
 `
 
@@ -540,7 +543,7 @@ void main() {
   float gate = smoothstep(0.06, 0.45, uDrive);
   float beatPulse = max(rowAct, colAct * 0.7) * exp(-uBeatPhase * 3.8) * gate * (0.65 + 0.35 * uKick) * uBeatWave;
   float wave = pow(0.5 + 0.5 * cos(wp.z * 0.85 - uBeatTotal * TAU * 0.5), 3.0) * 0.35 * uBeatWave;
-  float boost = min(1.15, beatPulse + wave);
+  float boost = min(uPulseCap, beatPulse + wave);
 
   vTex = iGlyph.xy + vec2(aUnit.x, 1.0 - aUnit.y) * iGlyph.zw;
   vColor = baseCol * (0.88 + boost * 0.92);
@@ -654,6 +657,7 @@ export class Fly3DContext {
     if (u.uDrive) gl.uniform1f(u.uDrive, frame.drive)
     if (u.uKick) gl.uniform1f(u.uKick, frame.kick)
     if (u.uBeatWave) gl.uniform1f(u.uBeatWave, frame.beatWave)
+    if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
     if (u.uC1) gl.uniform3fv(u.uC1, c[1])
@@ -738,6 +742,15 @@ export class Fly3DContext {
 
     gl.bindVertexArray(null)
     return {vao, vbo, count: (floatData.length / 12) | 0}
+  }
+
+  /** Replace the instances in an existing glyph VAO (live spreadsheet cells). */
+  uploadGlyphs(obj, floatData) {
+    if (!obj) return
+    const gl = this.gl
+    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.DYNAMIC_DRAW)
+    obj.count = (floatData.length / 12) | 0
   }
 
   destroyVAO(obj) {

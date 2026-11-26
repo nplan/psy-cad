@@ -372,7 +372,8 @@ export class AudioEngine {
     this.fluxWin.push(flux)
     if (this.fluxWin.length > 36) this.fluxWin.shift()
     const med = median(this.fluxWin, this.fluxWin.length)
-    const th = med * 1.55 + 0.045
+    const sens = this.cfg && isFinite(this.cfg.onsetSens) ? this.cfg.onsetSens : 1
+    const th = med * (0.85 + sens * 0.7) + 0.03 + sens * 0.02
     const rising = flux >= this.prevFlux
     this.prevFlux = flux
     if (p.rms > 8e-5 && rising && flux > th && p.t - this.lastOnsetT > 0.055) {

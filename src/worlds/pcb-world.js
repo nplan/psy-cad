@@ -194,8 +194,10 @@ export class PcbFlyWorld {
       const rWorld = Math.max(0.0045, szMm * 0.5 * mmToWorld * 1.15)
 
       const k = i * 10
+      // Every via becomes a continuous column through this board and across the
+      // gap into the same via on the next identical repeat (period index 12.15).
       viaLineArr[k] = vx; viaLineArr[k + 1] = vy; viaLineArr[k + 2] = l0
-      viaLineArr[k + 3] = vx; viaLineArr[k + 4] = vy; viaLineArr[k + 5] = l1
+      viaLineArr[k + 3] = vx; viaLineArr[k + 4] = vy; viaLineArr[k + 5] = l0 + 12.15
       viaLineArr[k + 6] = Math.max(0.0022, Math.min(0.0058, drMm * mmToWorld * 0.95))
       viaLineArr[k + 7] = 0.40
       viaLineArr[k + 8] = 4.0 // via role
@@ -250,12 +252,15 @@ export class PcbFlyWorld {
     const {cfg, flyZ, camX, camY, frame} = ctx
     const L = cfg.layers
 
-    const layerGap = 0.46 * cfg.flySpacing * (1.0 + 0.05 * ctx.bass)
+    const layerGap = 0.46 * (cfg.pcbSpacing ?? 1)
     const stackSpan = 11 * layerGap
-    const stackPeriod = stackSpan + 2.2 * layerGap
+    // 11 copper gaps + 1.15 bridge. Via columns are authored to index 12.15 so
+    // they meet the next repeat with no break, mirror, or pop.
+    const stackPeriod = 12.15 * layerGap
     const fogEnd = frame.fogEnd
-    const density = Math.max(0.1, Math.min(1.0, cfg.flyDensity))
+    const density = Math.max(0.15, Math.min(1.0, cfg.pcbDensity ?? 1))
     const viaScale = cfg.flyVias
+    const pourAmt = cfg.pcbPour ?? 1
 
     const kMin = Math.floor((flyZ - stackSpan - 0.5) / stackPeriod)
     const kMax = Math.floor((flyZ + fogEnd) / stackPeriod)
@@ -286,24 +291,24 @@ export class PcbFlyWorld {
 
     for (let k = kMin; k <= kMax; k++) {
       const stackD0 = k * stackPeriod // positive distance along flight path
-      const flipX = (k & 1) ? -1 : 1
-      const flipY = ((k >> 1) & 1) ? -1 : 1
-      const revStack = ((k >> 2) & 1) !== 0
-      const rotZ = (hash1(k * 7.31) - 0.5) * 0.28 + ((k % 3 === 2) ? Math.PI : 0)
-      const offX = (hash1(k * 3.17) - 0.5) * 0.44 + camX * 0.25
-      const offY = (hash1(k * 5.73) - 0.5) * 0.28 + camY * 0.25
-      const hueOff = k * 0.48
+      // One shared frame for every repeat so via columns stay collinear forever.
+      const flipX = 1
+      const flipY = 1
+      const revStack = false
+      const rotZ = 0
+      const offX = 0
+      const offY = 0
+      const hueOff = k * 0.37
 
-      // 3D Via columns connecting layers l0..l1 across the stack
+      // Continuous via tunnels. Always the full set — width/brightness only, never a subset.
       if (L.drill && viaScale > 0.02 && this.viasCols) {
-        const dEnd = stackD0 + stackSpan
-        if (dEnd > flyZ - 0.1 && stackD0 < flyZ + fogEnd) {
-          const zStart = revStack ? -(stackD0 + stackSpan) : -stackD0
-          const zStep = revStack ? layerGap : -layerGap
+        const dEnd = stackD0 + stackPeriod
+        if (dEnd > flyZ - 0.2 && stackD0 < flyZ + fogEnd) {
+          const zStart = -stackD0
+          const zStep = -layerGap
           const viaModel = mat4Plane(offX, offY, zStart, rotZ, flipX, flipY, zStep)
-          gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * (0.6 + 0.35 * viaScale))
-          // Draw prominent THT barrels + evenly sampled via columns (capped for crisp separation)
-          drawLines(this.viasCols, viaModel, Math.min(0.65, density * 0.36 * viaScale), hueOff + 0.25)
+          gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * (0.55 + 0.45 * Math.min(viaScale, 1.6)))
+          drawLines(this.viasCols, viaModel, 1, hueOff + 0.25)
           gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth)
         }
       }
@@ -336,7 +341,7 @@ export class PcbFlyWorld {
         const layerHue = hueOff + li * 0.14
 
         if (layer.tracks) drawLines(layer.tracks, model, density, layerHue)
-        if (L.pours && layer.pours) drawLines(layer.pours, model, density * 0.92, layerHue + 0.2)
+        if (L.pours && layer.pours && pourAmt > 0.02) drawLines(layer.pours, model, Math.min(1, density * pourAmt), layerHue + 0.2)
         if (L.outline && this.edge && (li === 0 || li === 5 || li === 11)) {
           drawLines(this.edge, model, 1.0, layerHue)
         }
@@ -348,13 +353,13 @@ export class PcbFlyWorld {
       this.fly.bindCommon(pQuad, frame)
       for (let k = kMin; k <= kMax; k++) {
         const stackD0 = k * stackPeriod
-        const flipX = (k & 1) ? -1 : 1
-        const flipY = ((k >> 1) & 1) ? -1 : 1
-        const revStack = ((k >> 2) & 1) !== 0
-        const rotZ = (hash1(k * 7.31) - 0.5) * 0.28 + ((k % 3 === 2) ? Math.PI : 0)
-        const offX = (hash1(k * 3.17) - 0.5) * 0.44 + camX * 0.25
-        const offY = (hash1(k * 5.73) - 0.5) * 0.28 + camY * 0.25
-        const hueOff = k * 0.48
+        const flipX = 1
+        const flipY = 1
+        const revStack = false
+        const rotZ = 0
+        const offX = 0
+        const offY = 0
+        const hueOff = k * 0.37
 
         if (L.pads) {
           for (const li of [0, 11]) {
@@ -375,9 +380,8 @@ export class PcbFlyWorld {
             const zStart = revStack ? -(stackD0 + stackSpan) : -stackD0
             const zStep = revStack ? layerGap : -layerGap
             const viaModel = mat4Plane(offX, offY, zStart, rotZ, flipX, flipY, zStep)
-            const frac = Math.min(1.0, density * Math.min(1.0, viaScale * 0.75))
-            drawQuads(this.viaRingsTop, viaModel, frac, hueOff + 0.25)
-            drawQuads(this.viaRingsBot, viaModel, frac, hueOff + 0.25)
+            drawQuads(this.viaRingsTop, viaModel, 1, hueOff + 0.25)
+            drawQuads(this.viaRingsBot, viaModel, 1, hueOff + 0.25)
           }
         }
       }

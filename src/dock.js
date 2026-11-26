@@ -86,17 +86,10 @@ export function mountDock(opts) {
       const menu = pill.querySelector('.dd-menu')
       let html = ''
       if (k === 'cad') {
-        const flyWorlds = groups.cad.filter(o => o.world3d)
-        const classic2d = groups.cad.filter(o => !o.world3d)
-        const optHtml = o => {
+        html = groups.cad.map(o => {
           const sel = o.id === state.cad
           return `<button class="opt${sel ? ' sel' : ''}" data-v="${o.id}">${svg(o.icon)}<span>${o.name}</span>${svg('check', 'ico check')}</button>`
-        }
-        html += `<div class="menu-lbl">3D Fly-Through</div>`
-        html += flyWorlds.map(optHtml).join('')
-        html += `<div class="menu-div"></div><div class="menu-lbl">Classic 2D</div>`
-        html += classic2d.map(optHtml).join('')
-        html += `<div class="menu-div"></div><button class="opt opt-import" data-action="import">${svg('upload')}<span>Import file…</span></button>`
+        }).join('')
       } else {
         html = groups[k].map(o => {
           const sel = o.id === state[k]

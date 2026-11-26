@@ -4,12 +4,11 @@
 //  localStorage), and JSON export/import (copy, download, paste, file import).
 // =====================================================================================
 import {
-  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS, is3DType,
+  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS,
   serializeConfig, sanitizeConfig, getAllPresets, getActivePresetName, setActivePresetName,
   saveNamedPreset, renameNamedPreset, deleteNamedPreset, loadUserPresets, saveUserPresets,
   parseImportedJson,
 } from './config.js'
-import {LAYER_TYPES} from './gerber.js'
 
 const fmtVal = (knob, v) => knob.fmt ? knob.fmt(v) : (+v).toFixed(knob.step < 0.01 ? 3 : 2)
 
@@ -81,26 +80,16 @@ export function mountPanel({
 
     <section class="p-card">
       <h3>DRAWING &amp; THEME</h3>
-      <label class="p-field"><span>World / CAD</span><select id="selCadType"></select></label>
-      <label class="p-field"><span>Drawing</span><select id="selSample"></select></label>
+      <label class="p-field"><span>World</span><select id="selCadType"></select></label>
+      <label class="p-field"><span>Model</span><select id="selSample"></select></label>
       <label class="p-field"><span>Theme</span><select id="selPalette"></select></label>
-      <label class="p-field" id="rowTexRes"><span>Texture res</span><select id="selRes"><option value="2048">2048 px</option><option value="3072">3072 px</option><option value="4096">4096 px</option></select></label>
-      <div class="p-btns">
-        <button id="bPanelImport">Import drawing file…</button>
-      </div>
     </section>
 
     <div id="pKnobGroups"></div>
 
-    <details class="p-group" open>
-      <summary><span>LAYERS SHOWN</span></summary>
+    <details class="p-group" id="pLayers">
+      <summary><span>PCB LAYERS SHOWN</span></summary>
       <div class="p-checks" id="layerChecks"></div>
-    </details>
-
-    <details class="p-group" id="pGerberAssign" hidden>
-      <summary><span>GERBER LAYER ASSIGNMENT</span></summary>
-      <table id="layerTable"></table>
-      <p class="p-hint">Override auto-detected Gerber layer types; the board re-renders immediately.</p>
     </details>
   `
 
@@ -109,7 +98,7 @@ export function mountPanel({
 
   // Build grouped knob sliders (collapse 2D-only groups by default when in 3D fly-through)
   knobContainer.innerHTML = KNOB_GROUPS.map(g => `
-    <details class="p-group" ${g.only2d ? '' : 'open'} data-group="${g.id}" ${g.only2d ? 'data-only2d="1"' : ''}>
+    <details class="p-group" ${g.world ? (g.world === cfg.cadType ? 'open' : '') : 'open'} data-group="${g.id}" ${g.world ? `data-world="${g.world}"` : ''}>
       <summary>
         <span>${g.title.toUpperCase()}</span>
         <button type="button" class="p-greset" data-reset-group="${g.id}" title="Reset ${g.title}">↺</button>
@@ -126,11 +115,7 @@ export function mountPanel({
     </details>
   `).join('')
 
-  const flyTypes = CAD_TYPES.filter(t => t.world3d)
-  const classicTypes = CAD_TYPES.filter(t => !t.world3d)
-  $('selCadType').innerHTML =
-    `<optgroup label="3D Fly-Through">${flyTypes.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</optgroup>` +
-    `<optgroup label="Classic 2D">${classicTypes.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</optgroup>`
+  $('selCadType').innerHTML = CAD_TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('')
   $('selPalette').innerHTML = PALETTE_LIST.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
   $('layerChecks').innerHTML = LAYER_KEYS.map(k => `<label class="chk"><input type="checkbox" id="l_${k}"><span>${k}</span></label>`).join('')
 
@@ -183,7 +168,7 @@ export function mountPanel({
     if (!preserveDrawing && (cfg.cadType !== prevCad || cfg.sampleId !== prevSample)) {
       onCadType(cfg.cadType, cfg.sampleId)
     }
-    if (cfg.textureRes !== prevRes) onResChange(cfg.textureRes)
+    if (onResChange && cfg.textureRes !== prevRes) onResChange(cfg.textureRes)
     onChange()
   }
 
@@ -194,32 +179,17 @@ export function mountPanel({
     if (cur) $('selSample').value = cur.id
   }
 
-  function renderLayerTable() {
-    const b = getBoard ? getBoard() : null
-    const wrap = $('pGerberAssign')
-    if (!b || !b.isGerber || !b.layers || !b.layers.length) {
-      wrap.hidden = true
-      return
-    }
-    wrap.hidden = false
-    $('layerTable').innerHTML = b.layers.map(l =>
-      `<tr><td title="${esc(l.name)}">${esc(l.name)}</td><td><select data-f="${encodeURIComponent(l.name)}">${LAYER_TYPES.map(t => `<option ${t === l.type ? 'selected' : ''}>${t}</option>`).join('')}</select>${l.manual ? ' ✎' : ''}</td></tr>`
-    ).join('')
-    $('layerTable').querySelectorAll('select').forEach(s => {
-      s.onchange = e => onLayerOverride(decodeURIComponent(e.target.dataset.f), e.target.value)
-    })
-  }
+  function renderLayerTable() {}
 
   function sync() {
     $('selCadType').value = cfg.cadType
     $('selPalette').value = cfg.palette
-    $('selRes').value = String(cfg.textureRes)
-    const in3d = is3DType(cfg.cadType)
-    const rowRes = $('rowTexRes')
-    if (rowRes) rowRes.hidden = in3d
-    knobContainer.querySelectorAll('[data-only2d="1"]').forEach(el => { el.hidden = in3d })
-    const flyGrp = knobContainer.querySelector('[data-group="fly"]')
-    if (flyGrp) flyGrp.hidden = !in3d
+    knobContainer.querySelectorAll('details[data-world]').forEach(el => { el.open = el.dataset.world === cfg.cadType })
+    const layers = $('pLayers')
+    if (layers) {
+      layers.hidden = cfg.cadType !== 'pcb3d'
+      layers.open = cfg.cadType === 'pcb3d'
+    }
     for (const k of ALL_KNOBS) {
       const el = $('r_' + k.key)
       if (el) {
@@ -283,12 +253,6 @@ export function mountPanel({
     $('pDirtyBadge').hidden = presetMatchesCurrent(activePreset)
     onChange()
   })
-  $('selRes').addEventListener('change', e => {
-    cfg.textureRes = +e.target.value
-    onChange()
-    onResChange(cfg.textureRes)
-  })
-  $('bPanelImport').addEventListener('click', () => onImportDrawing())
   $('bClosePanel').addEventListener('click', () => document.body.classList.remove('panel'))
 
   // ---- Preset controls ----

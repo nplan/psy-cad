@@ -195,8 +195,8 @@ function sampleAt(samples, t) {
   await page.goto(`${baseUrl}/?reset=1&capture=1`)
   await page.waitForFunction(() => window.__viz && window.__viz.ready)
 
-  console.log('Lazy-load check on PCB boot -> fetched:', JSON.stringify(fetched))
-  if (!fetched.includes('/data/wren-v.bin') || fetched.includes('/data/cern-atlas.bin')) {
+  console.log('Lazy-load check on boot -> fetched:', JSON.stringify(fetched))
+  if (!fetched.includes('/data/mech-voron.bin') || fetched.includes('/data/wren-v.bin') || fetched.includes('/data/mech-neoracer.bin')) {
     throw new Error('Lazy-loading violation on boot: ' + JSON.stringify(fetched))
   }
 
@@ -221,19 +221,17 @@ function sampleAt(samples, t) {
   })
   console.log('UI & PCB boot check:', JSON.stringify(uiCheck))
   if (uiCheck.pills.join(',') !== 'sound,cad,theme') throw new Error('Expected 3 dock pills')
-  if (uiCheck.cadOpts.slice(0, 3).join(',') !== 'pcb3d,cern,tables') throw new Error('Expected 3 v3 worlds at top of CAD pill')
-  if (!uiCheck.credit.includes('CERN WREN-V')) throw new Error('Missing WREN-V credit: ' + uiCheck.credit)
+  if (uiCheck.cadOpts.join(',') !== 'pcb3d,mech,tables') throw new Error('Expected PCB, Mechanical, Tables: ' + uiCheck.cadOpts.join(','))
+  if (!uiCheck.credit.includes('Voron 2.4r2')) throw new Error('Missing Voron credit: ' + uiCheck.credit)
 
   await page.mouse.move(960, 540)
   await page.evaluate(() => { const t = document.getElementById('toast'); if (t) t.classList.remove('show') })
-  await page.waitForTimeout(250)
-  await shot('v3-pcb-ui.png')
+  await page.waitForTimeout(150)
 
   // Open Dev Panel and verify new 3D knobs + v2 backward-compatible preset JSON import
   await page.keyboard.press('p')
   await page.evaluate(() => { const t = document.getElementById('toast'); if (t) t.classList.remove('show') })
-  await page.waitForTimeout(420)
-  await shot('v3-devpanel.png')
+  await page.waitForTimeout(200)
 
   const compatCheck = await page.evaluate(() => {
     // Import a pure v2 JSON (no fly* keys) and verify it merges cleanly with v3 defaults
@@ -266,27 +264,37 @@ function sampleAt(samples, t) {
     // Advance 30s silently so S.t is large (this would explode in v2!)
     window.__viz.state.t = 120.0
     for (let i = 0; i < 30; i++) window.__viz.step(1 / 30, silent)
-    let prevZ = window.__viz.state.flyZ, prevSw = window.__viz.state.swayPhase
-    let maxDz = 0, maxDsw = 0
-    // Start music abruptly
-    for (let i = 0; i < 45; i++) {
-      window.__viz.step(1 / 30, loud)
-      maxDz = Math.max(maxDz, Math.abs(window.__viz.state.flyZ - prevZ))
-      maxDsw = Math.max(maxDsw, Math.abs(window.__viz.state.swayPhase - prevSw))
-      prevZ = window.__viz.state.flyZ; prevSw = window.__viz.state.swayPhase
+    const run = audio => {
+      let prevZ = window.__viz.state.flyZ
+      let prevSw = window.__viz.state.swayPhase
+      let maxDz = 0, maxDsw = 0, sum = 0
+      const n = 60
+      for (let i = 0; i < n; i++) {
+        window.__viz.step(1 / 30, audio)
+        const dz = window.__viz.state.flyZ - prevZ
+        const dsw = window.__viz.state.swayPhase - prevSw
+        maxDz = Math.max(maxDz, Math.abs(dz))
+        maxDsw = Math.max(maxDsw, Math.abs(dsw))
+        sum += dz
+        prevZ = window.__viz.state.flyZ
+        prevSw = window.__viz.state.swayPhase
+      }
+      return {maxDz, maxDsw, mean: sum / n}
     }
-    // Stop music abruptly
-    for (let i = 0; i < 45; i++) {
-      window.__viz.step(1 / 30, silent)
-      maxDz = Math.max(maxDz, Math.abs(window.__viz.state.flyZ - prevZ))
-      maxDsw = Math.max(maxDsw, Math.abs(window.__viz.state.swayPhase - prevSw))
-      prevZ = window.__viz.state.flyZ; prevSw = window.__viz.state.swayPhase
+    const quiet = run(silent)
+    const loudRun = run(loud)
+    run(silent)
+    return {
+      maxDz: +Math.max(quiet.maxDz, loudRun.maxDz).toFixed(4),
+      maxDsw: +Math.max(quiet.maxDsw, loudRun.maxDsw).toFixed(4),
+      silentDz: +quiet.mean.toFixed(5),
+      loudDz: +loudRun.mean.toFixed(5),
     }
-    return {maxDz: +maxDz.toFixed(4), maxDsw: +maxDsw.toFixed(4)}
   })
-  console.log('Smooth start/stop motion check (at t=120s):', JSON.stringify(motionCheck))
-  if (motionCheck.maxDz > 0.15 || motionCheck.maxDsw > 0.08) {
-    throw new Error('Fast-forward jump detected on music start/stop: ' + JSON.stringify(motionCheck))
+  console.log('Constant-speed motion check (at t=120s):', JSON.stringify(motionCheck))
+  const speedGap = Math.abs(motionCheck.loudDz - motionCheck.silentDz) / Math.max(1e-6, motionCheck.silentDz)
+  if (motionCheck.maxDz > 0.08 || motionCheck.maxDsw > 0.04 || speedGap > 0.02) {
+    throw new Error('Camera motion reacted to music: ' + JSON.stringify(motionCheck) + ' gap ' + speedGap.toFixed(4))
   }
 
   // ---- 2. Capture clean full-bleed stills of all 3 worlds (+ CMS variant) ----
@@ -309,47 +317,47 @@ function sampleAt(samples, t) {
     }, {n: steps, p: palId})
   }
 
-  // PCB clean still (inside the 12-layer copper stack)
-  await page.evaluate(async () => {
-    document.body.classList.add('idle')
-    const t = document.getElementById('toast'); if (t) t.classList.remove('show')
-    await window.__viz.setCadType('pcb3d', {fast: true})
-    document.body.classList.add('idle')
-    if (t) t.classList.remove('show')
-    window.__viz.state.flyZ = 0.5
-  })
-  await page.waitForTimeout(300)
-  await stepRich(35, 'neon')
-  await shot('v3-pcb.png')
+  const settleWorld = async (sample, z) => {
+    await page.evaluate(async ({sample, z}) => {
+      document.body.classList.add('idle')
+      document.body.classList.remove('panel')
+      const t = document.getElementById('toast'); if (t) t.classList.remove('show')
+      await window.__viz.setSample(sample)
+      window.__viz.state.flyZ = z
+    }, {sample, z})
+    await page.waitForTimeout(250)
+    await stepRich(1, 'neon')
+  }
 
-  // CERN ATLAS still (lazy-loads cern-atlas.bin)
-  await page.evaluate(async () => {
-    await window.__viz.setCadType('cern', {fast: true})
-    window.__viz.state.flyZ = -7.2
-  })
-  const cernInfo = await page.evaluate(() => ({board: window.__viz.board(), credit: document.getElementById('credit').textContent}))
-  console.log('CERN ATLAS loaded:', JSON.stringify(cernInfo), 'fetched now:', JSON.stringify(fetched))
-  await stepRich(35, 'ice')
-  await shot('v3-cern-atlas.png')
+  await settleWorld('mech-voron', 0.2)
+  const voronInfo = await page.evaluate(() => ({board: window.__viz.board(), credit: document.getElementById('credit').textContent, fetched: true}))
+  console.log('Voron loaded:', JSON.stringify(voronInfo), 'fetched:', JSON.stringify(fetched))
+  if (!fetched.includes('/data/mech-voron.bin')) throw new Error('Voron binary was not lazy-loaded')
+  await shot('mech-voron.png')
 
-  // CERN CMS still (lazy-loads cern-cms.bin)
-  await page.evaluate(async () => {
-    await window.__viz.setSample('cern-cms')
-    window.__viz.state.flyZ = -6.0
-  })
-  await stepRich(35, 'synthwave')
-  await shot('v3-cern-cms.png')
+  await settleWorld('mech-neoracer', 0.2)
+  const neoInfo = await page.evaluate(() => ({board: window.__viz.board(), credit: document.getElementById('credit').textContent}))
+  console.log('NeoRacer loaded:', JSON.stringify(neoInfo))
+  if (!fetched.includes('/data/mech-neoracer.bin')) throw new Error('NeoRacer binary was not lazy-loaded')
+  await shot('mech-neoracer.png')
 
-  // Tables still (0 network fetch!)
-  const fetchedBeforeTables = fetched.length
   await page.evaluate(async () => {
     await window.__viz.setCadType('tables', {fast: true})
-    window.__viz.state.flyZ = 0.4
+    const board = window.__viz.board()
+    if (!board || board.type !== 'tables') throw new Error('Tables world did not load')
   })
-  const tablesInfo = await page.evaluate(() => ({board: window.__viz.board(), credit: document.getElementById('credit').textContent}))
-  console.log('Tables loaded:', JSON.stringify(tablesInfo), 'extra fetches:', fetched.length - fetchedBeforeTables)
-  await stepRich(35, 'acid')
-  await shot('v3-tables.png')
+  console.log('Tables loaded, fetches:', JSON.stringify(fetched))
+
+  await page.evaluate(async () => {
+    await window.__viz.setSample('mech-voron')
+    document.body.classList.remove('idle')
+    document.body.classList.add('panel')
+    const t = document.getElementById('toast'); if (t) t.classList.remove('show')
+    if (window.__viz.panel) window.__viz.panel.sync()
+  })
+  await page.waitForTimeout(300)
+  await shot('v3-panel.png')
+  await page.keyboard.press('Escape')
 
   // ---- 3. Measure frame timings & live FPS per world ----
   const perfPage = await browser.newPage({viewport: {width: 1280, height: 720}, deviceScaleFactor: 1})
@@ -373,7 +381,7 @@ function sampleAt(samples, t) {
   await perfPage.goto(`${baseUrl}/?reset=1&ui=0`)
   await perfPage.waitForFunction(() => window.__viz && window.__viz.ready)
   const perfReport = {}
-  for (const wId of ['pcb3d', 'cern', 'tables']) {
+  for (const wId of ['pcb3d', 'mech', 'tables']) {
     await perfPage.evaluate(async id => { await window.__viz.setCadType(id, {fast: true}) }, wId)
     await perfPage.waitForTimeout(200)
     const res = await perfPage.evaluate(() => new Promise(resolve => {
@@ -387,7 +395,7 @@ function sampleAt(samples, t) {
         window.__glStats.draws = 0
         window.__glStats.tris = 0
         prev = now
-        if (times.length < 18) requestAnimationFrame(tick)
+        if (times.length < 8) requestAnimationFrame(tick)
         else {
           times.sort((a, b) => a - b)
           const med = times[times.length >> 1]
