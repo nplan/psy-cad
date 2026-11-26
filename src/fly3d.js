@@ -16,15 +16,29 @@ export function unpackPsyz(arrayBuffer) {
   return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)
 }
 
-/** Lazy-fetch and unpack a binary world asset from ./data/ */
+/** Lazy-fetch and unpack a binary world asset from ./data/ (or ./public/data/ on repo-root servers) */
 const assetCache = new Map()
+const isPsyz = buf => {
+  const u8 = new Uint8Array(buf)
+  return u8.length >= 12 && u8[0] === 80 && u8[1] === 83 && u8[2] === 89 && u8[3] === 90
+}
 export async function fetchPsyz(url) {
   if (assetCache.has(url)) return assetCache.get(url)
+  const candidates = url.startsWith('data/') ? [url, 'public/' + url] : [url]
   const p = (async () => {
-    const resp = await fetch(url)
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${url}`)
-    const buf = await resp.arrayBuffer()
-    return unpackPsyz(buf)
+    let lastErr = null
+    for (const u of candidates) {
+      try {
+        const resp = await fetch(u)
+        if (!resp.ok) { lastErr = new Error(`HTTP ${resp.status} loading ${u}`); continue }
+        const buf = await resp.arrayBuffer()
+        if (!isPsyz(buf)) { lastErr = new Error(`Non-PSYZ response from ${u}`); continue }
+        return unpackPsyz(buf)
+      } catch (e) {
+        lastErr = e
+      }
+    }
+    throw lastErr || new Error(`Failed to load ${url}`)
   })()
   assetCache.set(url, p)
   try {

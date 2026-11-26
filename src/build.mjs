@@ -53,7 +53,7 @@ const html = tpl
   .replace('__SAMPLES__', () => JSON.stringify(samples))
   .replace('__BUNDLE__', () => js)
 fs.writeFileSync(V + '/index.html', html)
-const dataDir = path.join(V, 'data')
+const dataDir = path.join(V, 'public', 'data')
 const dataFiles = fs.existsSync(dataDir) ? fs.readdirSync(dataDir).filter(f => f.endsWith('.bin')) : []
 const dataSummary = dataFiles.map(f => `${f}=${(fs.statSync(path.join(dataDir, f)).size / 1024).toFixed(1)}kB`).join(', ')
-console.log('index.html', (html.length / 1e6).toFixed(2), 'MB; bundle', (js.length / 1e3).toFixed(0), 'kB; lazy data:', dataSummary || 'none')
+console.log('index.html', (html.length / 1e6).toFixed(2), 'MB; bundle', (js.length / 1e3).toFixed(0), 'kB; lazy data (public/data):', dataSummary || 'none')

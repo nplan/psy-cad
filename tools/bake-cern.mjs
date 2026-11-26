@@ -17,7 +17,7 @@ import {pathToFileURL} from 'url'
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const {openFile} = await import(pathToFileURL(path.join(ROOT, 'tools/node_modules/jsroot/modules/main.mjs')).href)
 const INPUT = process.argv[2] || '/tmp/psycad-raw/atlas.root'
-const OUTPUT = process.argv[3] || path.join(ROOT, 'data', 'cern-atlas.bin')
+const OUTPUT = process.argv[3] || path.join(ROOT, 'public', 'data', 'cern-atlas.bin')
 const KIND = (process.argv[4] || (INPUT.includes('cms') ? 'cms' : 'atlas')).toLowerCase()
 
 const DEG = Math.PI / 180

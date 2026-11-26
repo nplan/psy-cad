@@ -18,7 +18,7 @@ import zlib from 'zlib'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const INPUT = process.argv[2] || '/tmp/psycad-raw/vme-wren.kicad_pcb'
-const OUTPUT = process.argv[3] || path.join(ROOT, 'data', 'wren-v.bin')
+const OUTPUT = process.argv[3] || path.join(ROOT, 'public', 'data', 'wren-v.bin')
 
 // Physical 12-layer copper stackup order + silk/outline
 const COPPER_LAYERS = [

@@ -41,15 +41,15 @@ cd tools && npm ci && cd ..
 node src/build.mjs
 ```
 
-To regenerate the pre-baked lazy binary assets in `data/`:
+To regenerate the pre-baked lazy binary assets in `public/data/` (served at `/data/*.bin` on Cloudflare Pages):
 
 ```bash
-# 1. CERN WREN-V 12-layer PCB (~70 MB .kicad_pcb -> 412 KB data/wren-v.bin)
-node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb data/wren-v.bin
+# 1. CERN WREN-V 12-layer PCB (~70 MB .kicad_pcb -> 412 KB public/data/wren-v.bin)
+node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb public/data/wren-v.bin
 
 # 2. CERN ROOT detector geometries (atlas.root / cms.root -> 101 KB / 75 KB)
-node tools/bake-cern.mjs /path/to/atlas.root data/cern-atlas.bin --name ATLAS --max-segs 125000
-node tools/bake-cern.mjs /path/to/cms.root data/cern-cms.bin --name CMS --max-segs 100000
+node tools/bake-cern.mjs /path/to/atlas.root public/data/cern-atlas.bin atlas
+node tools/bake-cern.mjs /path/to/cms.root public/data/cern-cms.bin cms
 ```
 
 See `samples/SAMPLES.md` and `gerbers/README.md` for full dataset provenance, credits, and licence notes.

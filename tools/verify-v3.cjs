@@ -31,7 +31,8 @@ function startServer() {
   const srv = http.createServer((req, res) => {
     const clean = (req.url || '/').split('?')[0]
     const rel = clean === '/' ? '/index.html' : clean
-    const abs = path.join(ROOT, rel)
+    let abs = path.join(ROOT, rel)
+    if (!fs.existsSync(abs) && rel.startsWith('/data/')) abs = path.join(ROOT, 'public', rel)
     if (!abs.startsWith(ROOT) || !fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
       res.writeHead(404); res.end('Not found'); return
     }
