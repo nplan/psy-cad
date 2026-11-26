@@ -1,6 +1,6 @@
 // =====================================================================================
 //  CONFIG & PRESETS — defaults < embedded JSON (#pcbviz-config) < localStorage < URL
-//  Original PR #2 palettes only. Every visual & audio aspect is a serialisable knob.
+//  Original PR #2 palettes only. Presets JSON stays backward-compatible with v2.
 // =====================================================================================
 export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
 
@@ -22,20 +22,90 @@ export const PALETTE_LIST = [
   {id: 'gerber',    name: 'Gerber'},
 ]
 
+// Three v3 infinite fly-through worlds at top, followed by classic v2 2D CAD types
 export const CAD_TYPES = [
-  {id: 'pcb',        name: 'PCB board',     icon: 'pcb'},
-  {id: 'schematic',  name: 'PCB schematic', icon: 'schematic'},
-  {id: 'chip',       name: 'Chip layout',   icon: 'chip'},
-  {id: 'mechanical', name: 'Mechanical',    icon: 'mech'},
-  {id: 'floorplan',  name: 'Floor plan',    icon: 'plan'},
-  {id: 'topo',       name: 'Topo map',      icon: 'topo'},
-  {id: 'csv',        name: 'Data CSV',      icon: 'csv'},
+  {id: 'pcb3d',      name: 'PCB',            icon: 'pcb3d',     world3d: true},
+  {id: 'cern',       name: 'CERN Detector',  icon: 'cern',      world3d: true},
+  {id: 'tables',     name: 'Tables',         icon: 'tables',    world3d: true},
+  {id: 'pcb',        name: 'PCB (2D)',       icon: 'pcb',       world3d: false},
+  {id: 'schematic',  name: 'PCB schematic',  icon: 'schematic', world3d: false},
+  {id: 'chip',       name: 'Chip layout',    icon: 'chip',      world3d: false},
+  {id: 'mechanical', name: 'Mechanical',     icon: 'mech',      world3d: false},
+  {id: 'floorplan',  name: 'Floor plan',     icon: 'plan',      world3d: false},
+  {id: 'topo',       name: 'Topo map',       icon: 'topo',      world3d: false},
+  {id: 'csv',        name: 'Data CSV',       icon: 'csv',       world3d: false},
 ]
+
+export const is3DType = typeId => {
+  const c = CAD_TYPES.find(t => t.id === typeId)
+  return !!(c && c.world3d)
+}
 
 export const KNOB_GROUPS = [
   {
+    id: 'fly',
+    title: 'Fly-Through (3D)',
+    knobs: [
+      {key: 'flySpeed',     label: 'Flight speed',   min: 0.0,  max: 3.0,  step: 0.05, def: 0.78},
+      {key: 'flySpacing',   label: 'Layer spacing',  min: 0.4,  max: 2.5,  step: 0.05, def: 1.00},
+      {key: 'flyDensity',   label: 'Density',        min: 0.15, max: 1.0,  step: 0.05, def: 0.90},
+      {key: 'flyLineWidth', label: 'Line width',     min: 0.5,  max: 3.0,  step: 0.05, def: 1.25},
+      {key: 'flyGlow',      label: 'Line glow',      min: 0.0,  max: 2.0,  step: 0.05, def: 0.85},
+      {key: 'flyFog',       label: 'Fog / depth',    min: 0.25, max: 2.5,  step: 0.05, def: 1.00},
+      {key: 'flySway',      label: 'Camera sway',    min: 0.0,  max: 2.0,  step: 0.05, def: 0.65},
+      {key: 'flyRoll',      label: 'Camera bank',    min: 0.0,  max: 2.0,  step: 0.05, def: 0.45},
+      {key: 'flyFov',       label: 'Field of view',  min: 35,   max: 95,   step: 1,    def: 62, fmt: v => Math.round(v) + '°'},
+      {key: 'flyBeatWave',  label: 'Beat wave',      min: 0.0,  max: 2.0,  step: 0.05, def: 0.85},
+      {key: 'flyVias',      label: 'Via tunnels',    min: 0.0,  max: 2.0,  step: 0.05, def: 1.00},
+    ],
+  },
+  {
+    id: 'fx',
+    title: 'Color, Glow & FX',
+    knobs: [
+      {key: 'hueShift',       label: 'Hue phase',       min: 0,    max: 6.28, step: 0.05,  def: 0.0},
+      {key: 'hueDrift',       label: 'Hue drift',       min: 0,    max: 2.0,  step: 0.05,  def: 0.35},
+      {key: 'intensity',      label: 'Intensity',       min: 0.2,  max: 2.2,  step: 0.05,  def: 0.95},
+      {key: 'exposure',       label: 'Exposure',        min: 0.5,  max: 2.5,  step: 0.05,  def: 1.32},
+      {key: 'saturation',     label: 'Saturation',      min: 0.2,  max: 2.0,  step: 0.05,  def: 1.08},
+      {key: 'trails',         label: 'Trails',          min: 0,    max: 0.96, step: 0.02,  def: 0.38},
+      {key: 'trailShift',     label: 'Trail hue shift', min: 0,    max: 0.20, step: 0.005, def: 0.012, fmt: v => v.toFixed(3)},
+      {key: 'bloom',          label: 'Bloom',           min: 0,    max: 2.0,  step: 0.05,  def: 0.62},
+      {key: 'bloomThreshold', label: 'Bloom threshold', min: 0,    max: 0.60, step: 0.02,  def: 0.14},
+      {key: 'chroma',         label: 'Colour fringe',   min: 0,    max: 2.5,  step: 0.05,  def: 0.48},
+      {key: 'glitch',         label: 'Glitch',          min: 0,    max: 2.0,  step: 0.05,  def: 0.18},
+      {key: 'flicker',        label: 'Flicker',         min: 0,    max: 2.0,  step: 0.05,  def: 0.15},
+      {key: 'grain',          label: 'Film grain',      min: 0,    max: 2.0,  step: 0.05,  def: 0.55},
+      {key: 'scanlines',      label: 'Scanlines',       min: 0,    max: 1.0,  step: 0.02,  def: 0.14},
+      {key: 'vignette',       label: 'Vignette',        min: 0,    max: 1.0,  step: 0.05,  def: 0.35},
+    ],
+  },
+  {
+    id: 'audio',
+    title: 'Audio & Beat Response',
+    knobs: [
+      {key: 'audioGain',  label: 'Audio gain',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
+      {key: 'bassReact',  label: 'Bass react',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
+      {key: 'midReact',   label: 'Mid react',    min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
+      {key: 'highReact',  label: 'High react',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
+      {key: 'beatPunch',  label: 'Beat punch',   min: 0,  max: 2.5,  step: 0.05,  def: 0.90},
+      {key: 'beatZoom',   label: 'Beat zoom',    min: 0,  max: 0.15, step: 0.005, def: 0.022, fmt: v => v.toFixed(3)},
+      {key: 'beatJump',   label: 'Beat touring', min: 0,  max: 1.0,  step: 0.05,  def: 0.50},
+      {key: 'tempoPrior', label: 'Tempo prior',  min: 70, max: 170,  step: 1,     def: 120,   fmt: v => Math.round(v) + ' bpm'},
+    ],
+  },
+  {
+    id: 'idle',
+    title: 'Idle Motion',
+    knobs: [
+      {key: 'idleMotion', label: 'Idle motion', min: 0,   max: 1.0, step: 0.05, def: 0.42},
+      {key: 'idleSpeed',  label: 'Idle speed',  min: 0.1, max: 2.5, step: 0.05, def: 0.85},
+    ],
+  },
+  {
     id: 'camera',
-    title: 'Camera & Zoom',
+    title: '2D Camera & Zoom',
+    only2d: true,
     knobs: [
       {key: 'zoom',        label: 'Zoom',          min: 0.55, max: 4.5,  step: 0.05,  def: 1.75, fmt: v => v.toFixed(2) + 'x'},
       {key: 'zoomBreathe', label: 'Zoom breathe',  min: 0,    max: 0.45, step: 0.01,  def: 0.12},
@@ -49,7 +119,8 @@ export const KNOB_GROUPS = [
   },
   {
     id: 'stack',
-    title: 'Stack, Layers & Peel',
+    title: '2D Stack & Peel',
+    only2d: true,
     knobs: [
       {key: 'stackTilt',   label: '3D stack tilt', min: 0,    max: 1.0,  step: 0.02,  def: 0.16},
       {key: 'stackOrbit',  label: 'Stack orbit',   min: 0,    max: 2.0,  step: 0.05,  def: 0.35},
@@ -62,60 +133,18 @@ export const KNOB_GROUPS = [
   },
   {
     id: 'trace',
-    title: 'Trace Pulses & Sweep',
+    title: '2D Trace Pulses & Sweep',
+    only2d: true,
     knobs: [
-      {key: 'pulseStrength', label: 'Pulse glow',     min: 0,    max: 2.5,  step: 0.05, def: 1.0},
-      {key: 'pulseSpeed',    label: 'Pulse speed',    min: 0.1,  max: 3.0,  step: 0.05, def: 0.90},
+      {key: 'pulseStrength', label: 'Pulse glow',     min: 0,    max: 2.5,  step: 0.05, def: 0.85},
+      {key: 'pulseSpeed',    label: 'Pulse speed',    min: 0.1,  max: 3.0,  step: 0.05, def: 0.85},
       {key: 'pulseWidth',    label: 'Pulse width',    min: 0.05, max: 1.0,  step: 0.05, def: 0.40},
-      {key: 'netFlash',      label: 'Net beat flash', min: 0,    max: 2.0,  step: 0.05, def: 0.75},
-      {key: 'sparkle',       label: 'Pad sparkle',    min: 0,    max: 2.0,  step: 0.05, def: 0.70},
+      {key: 'netFlash',      label: 'Net beat flash', min: 0,    max: 2.0,  step: 0.05, def: 0.65},
+      {key: 'sparkle',       label: 'Pad sparkle',    min: 0,    max: 2.0,  step: 0.05, def: 0.55},
       {key: 'sweepStrength', label: 'Sweep band',     min: 0,    max: 1.5,  step: 0.05, def: 0.40},
       {key: 'sweepSpeed',    label: 'Sweep speed',    min: 0,    max: 2.0,  step: 0.05, def: 0.30},
       {key: 'sweepWidth',    label: 'Sweep width',    min: 0.05, max: 1.0,  step: 0.05, def: 0.32},
       {key: 'sweepAngle',    label: 'Sweep angle',    min: -90,  max: 90,   step: 1,    def: 18, fmt: v => Math.round(v) + '°'},
-    ],
-  },
-  {
-    id: 'fx',
-    title: 'Color, Glow & FX',
-    knobs: [
-      {key: 'hueShift',       label: 'Hue phase',       min: 0,    max: 6.28, step: 0.05,  def: 0.0},
-      {key: 'hueDrift',       label: 'Hue drift',       min: 0,    max: 2.0,  step: 0.05,  def: 0.35},
-      {key: 'intensity',      label: 'Intensity',       min: 0.2,  max: 2.2,  step: 0.05,  def: 0.95},
-      {key: 'exposure',       label: 'Exposure',        min: 0.5,  max: 2.5,  step: 0.05,  def: 1.35},
-      {key: 'saturation',     label: 'Saturation',      min: 0.2,  max: 2.0,  step: 0.05,  def: 1.08},
-      {key: 'trails',         label: 'Trails',          min: 0,    max: 0.98, step: 0.02,  def: 0.42},
-      {key: 'trailShift',     label: 'Trail hue shift', min: 0,    max: 0.20, step: 0.005, def: 0.012, fmt: v => v.toFixed(3)},
-      {key: 'bloom',          label: 'Bloom',           min: 0,    max: 2.0,  step: 0.05,  def: 0.65},
-      {key: 'bloomThreshold', label: 'Bloom threshold', min: 0,    max: 0.60, step: 0.02,  def: 0.12},
-      {key: 'chroma',         label: 'Colour fringe',   min: 0,    max: 2.5,  step: 0.05,  def: 0.55},
-      {key: 'glitch',         label: 'Glitch',          min: 0,    max: 2.0,  step: 0.05,  def: 0.22},
-      {key: 'flicker',        label: 'Flicker',         min: 0,    max: 2.0,  step: 0.05,  def: 0.22},
-      {key: 'grain',          label: 'Film grain',      min: 0,    max: 2.0,  step: 0.05,  def: 0.65},
-      {key: 'scanlines',      label: 'Scanlines',       min: 0,    max: 1.0,  step: 0.02,  def: 0.18},
-      {key: 'vignette',       label: 'Vignette',        min: 0,    max: 1.0,  step: 0.05,  def: 0.35},
-    ],
-  },
-  {
-    id: 'audio',
-    title: 'Audio & Beat Response',
-    knobs: [
-      {key: 'audioGain',  label: 'Audio gain',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
-      {key: 'bassReact',  label: 'Bass react',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
-      {key: 'midReact',   label: 'Mid react',    min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
-      {key: 'highReact',  label: 'High react',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
-      {key: 'beatPunch',  label: 'Beat punch',   min: 0,  max: 2.5,  step: 0.05,  def: 1.0},
-      {key: 'beatZoom',   label: 'Beat zoom',    min: 0,  max: 0.15, step: 0.005, def: 0.025, fmt: v => v.toFixed(3)},
-      {key: 'beatJump',   label: 'Beat touring', min: 0,  max: 1.0,  step: 0.05,  def: 0.50},
-      {key: 'tempoPrior', label: 'Tempo prior',  min: 70, max: 170,  step: 1,     def: 120,   fmt: v => Math.round(v) + ' bpm'},
-    ],
-  },
-  {
-    id: 'idle',
-    title: 'Idle Motion',
-    knobs: [
-      {key: 'idleMotion', label: 'Idle motion', min: 0,   max: 1.0, step: 0.05, def: 0.35},
-      {key: 'idleSpeed',  label: 'Idle speed',  min: 0.1, max: 2.5, step: 0.05, def: 0.85},
     ],
   },
 ]
@@ -125,10 +154,10 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 
 function buildDefaults() {
   const d = {
-    version: 2,
+    version: 3,
     palette: 'neon',
-    cadType: 'pcb',
-    sampleId: 'cynthion',
+    cadType: 'pcb3d',
+    sampleId: 'wren-v',
     textureRes: 3072,
     layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   }
@@ -138,39 +167,44 @@ function buildDefaults() {
 
 export const DEFAULTS = buildDefaults()
 
-// Curated starting presets (Default is shipped active; others demonstrate the unified knobs)
 export const BUILTIN_PRESETS = {
   Default: structuredClone(DEFAULTS),
+  'Hyper Tunnel': {
+    ...structuredClone(DEFAULTS),
+    flySpeed: 1.45, flySpacing: 1.25, flyFov: 76, flySway: 0.95, flyRoll: 0.85,
+    flyGlow: 1.15, flyBeatWave: 1.2, bloom: 0.78, trails: 0.52, chroma: 0.72,
+  },
+  'Calm Cathedral': {
+    ...structuredClone(DEFAULTS),
+    flySpeed: 0.45, flySpacing: 1.45, flyLineWidth: 1.1, flyGlow: 0.65,
+    flyFog: 0.78, flySway: 0.35, flyRoll: 0.2, flyFov: 54, trails: 0.26, bloom: 0.50,
+  },
+  'Dense Matrix': {
+    ...structuredClone(DEFAULTS),
+    palette: 'acid', flySpeed: 0.92, flySpacing: 0.82, flyDensity: 1.0,
+    flyLineWidth: 1.35, flyGlow: 0.95, flyFog: 1.15, trails: 0.44, bloom: 0.68,
+  },
   'Exploded Stack': {
     ...structuredClone(DEFAULTS),
     zoom: 1.45, stackTilt: 0.72, stackOrbit: 0.65, layerSep: 1.65, layerOffset: 0.85,
-    bloom: 0.78, chroma: 0.7, trails: 0.36, sweepStrength: 0.25,
-  },
-  'Deep Trace': {
-    ...structuredClone(DEFAULTS),
-    zoom: 2.15, stackTilt: 0.06, layerSep: 0.35, pulseStrength: 1.65, pulseSpeed: 1.15,
-    pulseWidth: 0.62, netFlash: 1.25, sparkle: 1.1, sweepStrength: 0.2, trails: 0.54,
-  },
-  'Layer Peel': {
-    ...structuredClone(DEFAULTS),
-    zoom: 1.35, stackTilt: 0.12, peelAmount: 0.85, peelDim: 0.68, peelSpeed: 0.55,
-    layerSep: 0.5, sweepStrength: 0.15,
+    flySpacing: 1.65, bloom: 0.78, chroma: 0.7, trails: 0.36, sweepStrength: 0.25,
   },
   'Neon Sweep': {
     ...structuredClone(DEFAULTS),
     zoom: 1.9, stackTilt: 0.1, sweepStrength: 1.05, sweepSpeed: 0.55, sweepWidth: 0.28,
-    sweepAngle: 24, bloom: 0.85, chroma: 0.8, trails: 0.5,
+    sweepAngle: 24, bloom: 0.82, chroma: 0.75, trails: 0.48,
   },
 }
 
-const LS_CFG = 'psycad.v2.cfg'
-const LS_PRESETS = 'psycad.v2.presets'
-const LS_ACTIVE = 'psycad.v2.activePreset'
+const LS_CFG = 'psycad.v3.cfg'
+const LS_PRESETS = 'psycad.v3.presets'
+const LS_PRESETS_V2 = 'psycad.v2.presets'
+const LS_ACTIVE = 'psycad.v3.activePreset'
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 const num = v => { const n = parseFloat(v); return isFinite(n) ? n : undefined }
 
-/** Cleanly merge and clamp any partial settings JSON into a complete v2 config object. */
+/** Cleanly merge and clamp any v2 or v3 settings JSON into a complete v3 config object. */
 export function sanitizeConfig(raw, base = DEFAULTS) {
   const cfg = structuredClone(base)
   if (!raw || typeof raw !== 'object') return cfg
@@ -190,14 +224,14 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
       if (v !== undefined) cfg[knob.key] = clamp(v, knob.min, knob.max)
     }
   }
-  cfg.version = 2
+  cfg.version = 3
   return cfg
 }
 
 /** Produce a clean, deterministic JSON-ready snapshot of all current settings. */
 export function serializeConfig(cfg) {
   const out = {
-    version: 2,
+    version: 3,
     palette: cfg.palette,
     cadType: cfg.cadType,
     sampleId: cfg.sampleId,
@@ -227,6 +261,14 @@ export function loadConfig() {
   // URL parameter overrides
   if (Q.has('palette') && PALETTES[Q.get('palette')]) cfg.palette = Q.get('palette')
   if (Q.has('theme') && PALETTES[Q.get('theme')]) cfg.palette = Q.get('theme')
+  if (Q.has('world')) {
+    const w = Q.get('world').toLowerCase()
+    if (w === 'pcb' || w === 'wren' || w === 'pcb3d') { cfg.cadType = 'pcb3d'; cfg.sampleId = 'wren-v' }
+    else if (w === 'cern' || w === 'atlas') { cfg.cadType = 'cern'; cfg.sampleId = 'cern-atlas' }
+    else if (w === 'cms') { cfg.cadType = 'cern'; cfg.sampleId = 'cern-cms' }
+    else if (w === 'chain') { cfg.cadType = 'cern'; cfg.sampleId = 'cern-chain' }
+    else if (w === 'tables' || w === 'sheet') { cfg.cadType = 'tables'; cfg.sampleId = 'tables-sdf' }
+  }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
   if (Q.has('sample')) cfg.sampleId = Q.get('sample')
   if (Q.has('board')) { cfg.cadType = 'pcb'; cfg.sampleId = Q.get('board') }
@@ -241,8 +283,7 @@ export function loadConfig() {
       if (v !== undefined) cfg[knob.key] = clamp(v, knob.min, knob.max)
     }
   }
-  // Short aliases from v1
-  const aliases = {sep: 'layerSep', pulse: 'pulseSpeed', tilt: 'stackTilt', peel: 'peelAmount'}
+  const aliases = {sep: 'layerSep', pulse: 'pulseSpeed', tilt: 'stackTilt', peel: 'peelAmount', speed: 'flySpeed', spacing: 'flySpacing', fog: 'flyFog'}
   for (const [alias, key] of Object.entries(aliases)) {
     if (Q.has(alias)) {
       const v = num(Q.get(alias)), spec = KNOB_BY_KEY[key]
@@ -260,13 +301,14 @@ export function clearSavedConfig() {
   try { localStorage.removeItem(LS_CFG) } catch (e) {}
 }
 
-// ---------------------------------------------------------------- Named Presets Store
+// ---------------------------------------------------------------- Named Presets Store (migrates v2 presets!)
 export function loadUserPresets() {
   try {
-    const raw = JSON.parse(localStorage.getItem(LS_PRESETS) || '{}')
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const rawV2 = JSON.parse(localStorage.getItem(LS_PRESETS_V2) || '{}')
+    const rawV3 = JSON.parse(localStorage.getItem(LS_PRESETS) || '{}')
+    const merged = {...(rawV2 && typeof rawV2 === 'object' ? rawV2 : {}), ...(rawV3 && typeof rawV3 === 'object' ? rawV3 : {})}
     const out = {}
-    for (const [name, data] of Object.entries(raw)) {
+    for (const [name, data] of Object.entries(merged)) {
       if (typeof name === 'string' && name.trim() && data && typeof data === 'object') {
         out[name.trim()] = sanitizeConfig(data, DEFAULTS)
       }
@@ -334,10 +376,10 @@ export function deleteNamedPreset(name) {
 }
 
 /**
- * Parse imported JSON. Accepts:
- *  - a single config object: { version: 2, zoom: 1.8, ... }
+ * Parse imported JSON (v2 or v3 compatible). Accepts:
+ *  - a single config object: { version: 2|3, zoom: 1.8, ... }
  *  - a named preset object:  { name: "My Look", settings: { ... } }
- *  - a preset bundle:        { presets: { "Name A": { ... }, "Name B": { ... } }, active?: "Name A" }
+ *  - a preset bundle:        { presets: { "Name A": { ... } }, active?: "Name A" }
  */
 export function parseImportedJson(text) {
   const parsed = JSON.parse(String(text || '').trim())

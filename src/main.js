@@ -1,11 +1,16 @@
 // =====================================================================================
-//  MAIN — Psy-CAD v2 unified visualizer state machine, CAD catalog, dock & dev panel.
+//  MAIN — Psy-CAD v3 infinite 3D fly-through + classic 2D CAD visualizer,
+//  lazy-loaded worlds, smooth phase-integrated motion, calm beat-locked accents.
 // =====================================================================================
 import {readDomFiles, identify, prepareBoard, filesFromBase64Zip} from './gerber.js'
 import {loadUserFiles, rasterizeDrawing, drawingPanelLayers, loadSampleRecord} from './cad/index.js'
 import {AudioEngine} from './audio.js'
 import {Scene} from './scene.js'
-import {loadConfig, saveConfig, PALETTES, CAD_TYPES, LAYER_KEYS, serializeConfig, hex3} from './config.js'
+import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
+import {PcbFlyWorld} from './worlds/pcb-world.js'
+import {CernFlyWorld} from './worlds/cern-world.js'
+import {TablesFlyWorld} from './worlds/tables-world.js'
+import {loadConfig, saveConfig, PALETTES, is3DType, serializeConfig, hex3} from './config.js'
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 
@@ -41,35 +46,56 @@ function loader(msg) {
   else l.classList.remove('show')
 }
 
-// ---------------------------------------------------------------- catalog (all 7 CAD types)
+// ---------------------------------------------------------------- catalog (3D v3 worlds + 2D v2 types)
 const catalog = []
-for (const b of (window.PCBVIZ_BOARDS || [])) {
-  catalog.push({
-    id: b.id,
-    type: 'pcb',
-    name: b.name,
-    credit: b.credit || '',
-    licence: b.licence || '',
-    zip: b.zip,
-    files: null,
-    overrides: {},
-    isGerber: true,
-    user: false,
-  })
+
+function register3DWorlds(fly) {
+  const pcbWorld = new PcbFlyWorld(fly)
+  const atlasWorld = new CernFlyWorld(fly, 'atlas')
+  const cmsWorld = new CernFlyWorld(fly, 'cms')
+  const chainWorld = new CernFlyWorld(fly, 'chain')
+  const tablesWorld = new TablesFlyWorld(fly)
+
+  catalog.push(
+    {id: 'wren-v',     type: 'pcb3d',  name: pcbWorld.meta.name,   credit: pcbWorld.meta.credit,   licence: '', is3D: true, world: pcbWorld,   user: false},
+    {id: 'cern-atlas', type: 'cern',   name: atlasWorld.meta.name, credit: atlasWorld.meta.credit, licence: '', is3D: true, world: atlasWorld, user: false},
+    {id: 'cern-cms',   type: 'cern',   name: cmsWorld.meta.name,   credit: cmsWorld.meta.credit,   licence: '', is3D: true, world: cmsWorld,   user: false},
+    {id: 'cern-chain', type: 'cern',   name: chainWorld.meta.name, credit: chainWorld.meta.credit, licence: '', is3D: true, world: chainWorld, user: false},
+    {id: 'tables-sdf', type: 'tables', name: tablesWorld.meta.name, credit: tablesWorld.meta.credit, licence: '', is3D: true, world: tablesWorld, user: false},
+  )
 }
-for (const s of (window.PCBVIZ_SAMPLES || [])) {
-  if (s.board) continue
-  catalog.push({
-    id: s.id,
-    type: s.type,
-    name: s.name,
-    credit: s.credit || '',
-    licence: s.licence || '',
-    sample: s,
-    drawing: null,
-    isGerber: false,
-    user: false,
-  })
+
+function register2DSamples() {
+  for (const b of (window.PCBVIZ_BOARDS || [])) {
+    catalog.push({
+      id: b.id,
+      type: 'pcb',
+      name: b.name,
+      credit: b.credit || '',
+      licence: b.licence || '',
+      zip: b.zip,
+      files: null,
+      overrides: {},
+      is3D: false,
+      isGerber: true,
+      user: false,
+    })
+  }
+  for (const s of (window.PCBVIZ_SAMPLES || [])) {
+    if (s.board) continue
+    catalog.push({
+      id: s.id,
+      type: s.type,
+      name: s.name,
+      credit: s.credit || '',
+      licence: s.licence || '',
+      sample: s,
+      drawing: null,
+      is3D: false,
+      isGerber: false,
+      user: false,
+    })
+  }
 }
 
 const lastByType = {}
@@ -86,10 +112,15 @@ function samplesForType(typeId) {
 function findEntry(id, fallbackType) {
   if (id) {
     const exact = catalog.find(c => c.id === id)
-    if (exact) return exact
+    if (exact && (!fallbackType || exact.type === fallbackType)) return exact
   }
   const byType = catalog.find(c => c.type === fallbackType)
-  return byType || catalog[0] || null
+  if (byType) return byType
+  if (id) {
+    const exactAny = catalog.find(c => c.id === id)
+    if (exactAny) return exactAny
+  }
+  return catalog[0] || null
 }
 
 function waitFor(cond, ms) {
@@ -106,29 +137,37 @@ async function activateEntry(entry, {fast = false} = {}) {
   try {
     if (!fast && board) {
       S.boardFadeTarget = 0
-      await waitFor(() => S.boardFade < 0.04, 1200)
+      await waitFor(() => S.boardFade < 0.05, 900)
     }
     loader(`LOADING ${entry.name.toUpperCase()}`)
-    const res = Math.min(cfg.textureRes, scene.maxTex, (navigator.deviceMemory && navigator.deviceMemory < 4) ? 2048 : 1e9)
-    let bd, layers
-    if (entry.isGerber) {
-      if (!entry.files) entry.files = filesFromBase64Zip(entry.zip)
-      layers = identify(entry.files, entry.overrides || {})
-      bd = await prepareBoard(layers, {res}, m => loader(`${entry.name.toUpperCase()} · ${m.toUpperCase()}`))
+    if (entry.is3D) {
+      await entry.world.load(m => loader(`${entry.name.toUpperCase()} · ${m}`))
+      scene.clearFeedback()
+      // Reset camera cleanly inside the chosen 3D world so first frame is immediately rich
+      S.flyZ = entry.type === 'cern' ? -6.5 : 0.4
+      board = {...entry, bd: null, layers: null}
     } else {
-      if (entry.sample && !entry.drawing) entry.drawing = await loadSampleRecord(entry.sample, window.PCBVIZ_BOARDS || [])
-      bd = await rasterizeDrawing(entry.drawing, {res}, m => loader(`${entry.name.toUpperCase()} · ${m.toUpperCase()}`))
-      layers = drawingPanelLayers(entry.drawing)
+      const res = Math.min(cfg.textureRes, scene.maxTex, (navigator.deviceMemory && navigator.deviceMemory < 4) ? 2048 : 1e9)
+      let bd, layers
+      if (entry.isGerber) {
+        if (!entry.files) entry.files = filesFromBase64Zip(entry.zip)
+        layers = identify(entry.files, entry.overrides || {})
+        bd = await prepareBoard(layers, {res}, m => loader(`${entry.name.toUpperCase()} · ${m.toUpperCase()}`))
+      } else {
+        if (entry.sample && !entry.drawing) entry.drawing = await loadSampleRecord(entry.sample, window.PCBVIZ_BOARDS || [])
+        bd = await rasterizeDrawing(entry.drawing, {res}, m => loader(`${entry.name.toUpperCase()} · ${m.toUpperCase()}`))
+        layers = drawingPanelLayers(entry.drawing)
+      }
+      scene.setBoard(bd)
+      bd.canvases = null
+      bd.fields = null
+      board = {...entry, bd, layers}
+      pickFocus(true)
     }
-    scene.setBoard(bd)
-    bd.canvases = null
-    bd.fields = null
-    board = {...entry, bd, layers}
     cfg.cadType = entry.type
     cfg.sampleId = entry.id
     lastByType[entry.type] = entry.id
     saveConfig(cfg)
-    pickFocus(true)
     S.boardFade = fast ? 1 : 0
     S.boardFadeTarget = 1
     updateCredit()
@@ -136,7 +175,7 @@ async function activateEntry(entry, {fast = false} = {}) {
     if (panel) { panel.sync(); panel.renderLayerTable() }
   } catch (e) {
     console.warn(e)
-    toast('Could not load drawing: ' + (e.message || e), 6000)
+    toast('Could not load world: ' + (e.message || e), 6000)
   } finally {
     loader(null)
     loading = false
@@ -194,6 +233,7 @@ async function importFiles(list) {
         credit: 'Loaded from your files',
         licence: '',
         drawing,
+        is3D: false,
         isGerber: false,
         user: true,
       }
@@ -221,6 +261,7 @@ async function importFiles(list) {
       licence: '',
       files,
       overrides: {},
+      is3D: false,
       isGerber: true,
       user: true,
     }
@@ -255,8 +296,15 @@ function applyPalette(id) {
 applyPalette()
 
 // ---------------------------------------------------------------- unified state machine
+// All motion phases are integrated incrementally (NEVER S.t * drive!) so music start/stop
+// eases smoothly with zero fast-forward jumps.
 const S = {
   t: 0, tv: 0, motionT: 0, hue: 0, frames: 0,
+  smoothDrive: 0, smoothBass: 0, smoothEnergy: 0,
+  // 3D fly-through state
+  flyZ: 0.4, flyVel: 0, swayPhase: 0, rollPhase: 0, beatTotal: 0,
+  // 2D classic integrated phases
+  breathePhase: 0, sway2dPhase: 0, driftPhase: 0, parPhaseX: 0, parPhaseY: 0,
   focus: [0.75, 0.5], focusTarget: [0.75, 0.5],
   viewScale: 0.6, camYaw: 0, camTilt: 0.14,
   orbitYaw: 0, sweepClock: 0.5, peelClock: 0, peelActive: 0, peelAmt: 0,
@@ -287,14 +335,13 @@ function focusBounds(aspect, sAspect, scale, yaw, tilt) {
 }
 
 function pickFocus(snap) {
-  if (!board) return
+  if (!board || board.is3D || !board.bd) return
   const {gw, gh, data} = board.bd.info.density
   const A = board.bd.aspect
   const sA = screenAspect()
   const baseScale = computeViewScale(A, sA)
   const b = focusBounds(A, sA, baseScale, S.camYaw, cfg.stackTilt * 0.9)
 
-  // Weighted random sample biased toward the densest geometry inside the valid viewport bounds
   let tot = 0
   const weights = new Float32Array(data.length)
   for (let k = 0; k < data.length; k++) {
@@ -317,7 +364,7 @@ function pickFocus(snap) {
 }
 
 function activeLayerSlots() {
-  if (!board) return [0]
+  if (!board || board.is3D || !board.bd) return [0]
   const inner = Math.min(3, board.bd.info.inner || 0)
   const list = [0]
   if (inner >= 1) list.push(1)
@@ -336,11 +383,17 @@ function update(dt, audioDt = dt) {
   const raw = audioOverride ? audioOverride : audio.update(audioDt)
   const gain = cfg.audioGain
   const drive = clamp(raw.drive * clamp(gain, 0, 1.5), 0, 1)
-  const bass = clamp(raw.bass * gain * cfg.bassReact, 0, 2.2)
-  const mid = clamp(raw.mid * gain * cfg.midReact, 0, 2.2)
-  const high = clamp(raw.high * gain * cfg.highReact, 0, 2.2)
-  const kick = clamp(raw.kick * gain * cfg.beatPunch, 0, 2.4)
-  const energy = clamp(raw.energy * gain, 0, 2.0)
+  const bass = clamp(raw.bass * gain * cfg.bassReact, 0, 1.8)
+  const mid = clamp(raw.mid * gain * cfg.midReact, 0, 1.8)
+  const high = clamp(raw.high * gain * cfg.highReact, 0, 1.8)
+  const kick = clamp(raw.kick * gain * cfg.beatPunch, 0, 1.8)
+  const energy = clamp(raw.energy * gain, 0, 1.6)
+
+  // Smooth motion-drive envelope so music start/stop eases cleanly with ZERO fast-forward
+  const dTau = drive > S.smoothDrive ? 0.65 : 1.15
+  S.smoothDrive += (drive - S.smoothDrive) * (1 - Math.exp(-dt / dTau))
+  S.smoothBass += (bass - S.smoothBass) * (1 - Math.exp(-dt / 0.25))
+  S.smoothEnergy += (energy - S.smoothEnergy) * (1 - Math.exp(-dt / 0.45))
 
   if (audioRecorder) {
     audioRecorder.push({
@@ -352,95 +405,179 @@ function update(dt, audioDt = dt) {
     })
   }
 
+  const sd = S.smoothDrive
   const idleScale = cfg.idleMotion * cfg.idleSpeed
-  const motion = Math.max(drive, idleScale * 0.45)
-  S.motionT += dt * (0.18 * idleScale + 0.95 * drive)
-  S.tv += dt * (0.12 * Math.max(0.15, idleScale) + 0.95 * drive)
+  const motion = Math.max(sd, idleScale * 0.45)
+
+  S.motionT += dt * (0.22 * idleScale + 0.78 * sd)
+  S.tv += dt * (0.16 * Math.max(0.15, idleScale) + 0.84 * sd)
+
+  // Continuous beat-clock phase (smoothly advances at detected BPM when live, calm idle pulse otherwise)
+  const bpmHz = (raw.bpm > 55 && sd > 0.2) ? (raw.bpm / 60) : (0.55 * cfg.idleSpeed)
+  S.beatTotal += dt * bpmHz
 
   const gTarget = Math.max(raw.glitch * gain, S.manualGlitch > 0 ? 1 : 0) * cfg.glitch * Math.max(drive, S.manualGlitch > 0 ? 1 : 0)
   S.manualGlitch = Math.max(0, S.manualGlitch - dt)
-  S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 10 : 2.4), 0, 1)
+  S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 9 : 2.6), 0, 1)
 
-  S.hue += dt * cfg.hueDrift * (0.04 * idleScale + 0.16 * drive * (0.35 + mid))
+  S.hue += dt * cfg.hueDrift * (0.04 * idleScale + 0.14 * sd * (0.35 + mid))
 
-  // Touring focus jumps on beats (and very gently on idle timer)
-  if (cfg.panSpeed > 0.01 && cfg.panRange > 0.01) {
-    if (raw.beat && drive > 0.35 && cfg.beatJump > 0.02) {
-      S.beatsSinceFocus++
-      const threshold = Math.max(4, Math.round(lerp(28, 6, cfg.beatJump))) + (hash(S.t) * 6 | 0)
-      if (S.beatsSinceFocus >= threshold) {
-        S.beatsSinceFocus = 0
+  // ---- 3D Fly-Through kinematics (smooth velocity integration, world-scaled) ----
+  const worldSpeedBase = board && board.type === 'cern' ? 2.6 : board && board.type === 'tables' ? 1.45 : 1.05
+  const speedMod = lerp(0.58 + 0.32 * cfg.idleSpeed, 1.08 + 0.24 * S.smoothEnergy, sd)
+  const targetVel = cfg.flySpeed * worldSpeedBase * speedMod
+  S.flyVel += (targetVel - S.flyVel) * (1 - Math.exp(-dt / 0.55))
+  S.flyZ += dt * S.flyVel
+
+  const swayRate = (0.26 * Math.max(0.25, cfg.idleSpeed) + 0.28 * sd)
+  S.swayPhase += dt * swayRate
+  S.rollPhase += dt * (0.19 * Math.max(0.25, cfg.idleSpeed) + 0.22 * sd)
+
+  // ---- 2D Classic kinematics (all phase-integrated — fixes v2 fast-forward bug!) ----
+  if (board && !board.is3D && board.bd) {
+    if (cfg.panSpeed > 0.01 && cfg.panRange > 0.01) {
+      if (raw.beat && drive > 0.35 && cfg.beatJump > 0.02) {
+        S.beatsSinceFocus++
+        const threshold = Math.max(4, Math.round(lerp(28, 6, cfg.beatJump))) + (hash(S.t) * 6 | 0)
+        if (S.beatsSinceFocus >= threshold) {
+          S.beatsSinceFocus = 0
+          pickFocus(false)
+        }
+      } else if (drive < 0.15 && cfg.idleMotion > 0.05 && S.frames % 360 === 0) {
         pickFocus(false)
       }
-    } else if (drive < 0.15 && cfg.idleMotion > 0.05 && S.frames % 360 === 0) {
-      pickFocus(false)
     }
-  }
 
-  const panRate = cfg.panSpeed * (0.06 * idleScale + 0.42 * drive * (0.35 + energy))
-  const fk = clamp(dt * panRate, 0, 1)
-  S.focus[0] += (S.focusTarget[0] - S.focus[0]) * fk
-  S.focus[1] += (S.focusTarget[1] - S.focus[1]) * fk
+    const panRate = cfg.panSpeed * (0.06 * idleScale + 0.42 * sd * (0.35 + S.smoothEnergy))
+    const fk = clamp(dt * panRate, 0, 1)
+    S.focus[0] += (S.focusTarget[0] - S.focus[0]) * fk
+    S.focus[1] += (S.focusTarget[1] - S.focus[1]) * fk
 
-  // Rigid zoom + breathing + beat zoom punch
-  if (board) {
     const A = board.bd.aspect
     const sA = screenAspect()
     const baseScale = computeViewScale(A, sA)
-    const breathe = Math.sin(S.t * 0.24 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive)))
+    S.breathePhase += dt * 0.24 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, sd))
+    const breathe = Math.sin(S.breathePhase)
     const scaleMod = 1.0
-      - cfg.zoomBreathe * 0.32 * breathe * (0.35 * cfg.idleMotion + 0.65 * drive)
+      - cfg.zoomBreathe * 0.32 * breathe * (0.35 * cfg.idleMotion + 0.65 * sd)
       - cfg.beatZoom * kick
-      - 0.022 * bass * Math.min(1, cfg.zoomBreathe * 2.5 + 0.25)
+      - 0.018 * S.smoothBass * Math.min(1, cfg.zoomBreathe * 2.5 + 0.25)
     const zTarget = baseScale * clamp(scaleMod, 0.55, 1.35)
-    S.viewScale += (zTarget - S.viewScale) * (1 - Math.exp(-dt / 0.22))
+    S.viewScale += (zTarget - S.viewScale) * (1 - Math.exp(-dt / 0.24))
+
+    const baseRot = cfg.rotation * Math.PI / 180
+    const swayRad = cfg.rotSway * Math.PI / 180
+    S.sway2dPhase += dt * 0.18 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, sd))
+    const sway = swayRad * Math.sin(S.sway2dPhase) * (0.35 * cfg.idleMotion + 0.65 * sd)
+    const orbitRate = cfg.stackOrbit * smoothstep(0.05, 0.4, cfg.stackTilt) * (0.08 * idleScale + 0.26 * sd * (0.4 + S.smoothEnergy))
+    S.orbitYaw += dt * orbitRate
+    S.camYaw = baseRot + sway + S.orbitYaw
+
+    const tiltTarget = cfg.stackTilt * 0.94 + cfg.stackTilt * 0.04 * Math.sin(S.sway2dPhase * 1.1) * motion
+    S.camTilt += (tiltTarget - S.camTilt) * (1 - Math.exp(-dt / 0.2))
+
+    S.parPhaseX += dt * 0.16 * (0.5 + sd)
+    S.parPhaseY += dt * 0.12 * (0.5 + sd)
+    const parAmp = 0.011 * cfg.layerOffset * (0.4 + 0.6 * sd + 0.18 * S.smoothBass) * S.viewScale
+    S.par = [Math.cos(S.parPhaseX) * parAmp, Math.sin(S.parPhaseY) * parAmp]
+
+    S.driftPhase += dt * cfg.driftSpeed * (0.18 * cfg.idleSpeed + 0.45 * Math.max(0.15, sd))
+    S.sweepClock += dt * cfg.sweepSpeed * (0.14 * idleScale + 0.50 * sd * (0.45 + 0.35 * mid))
+
+    const slots = activeLayerSlots()
+    S.peelClock += dt * cfg.peelSpeed * (0.18 * idleScale + 0.42 * sd)
+    const pPos = S.peelClock % slots.length
+    const pIdx = Math.floor(pPos)
+    const pFrac = pPos - pIdx
+    S.peelActive = slots[pIdx]
+    const peelWave = smoothstep(0.18, 0.48, pFrac) * (1 - smoothstep(0.68, 0.96, pFrac))
+    S.peelAmt = cfg.peelAmount * (0.28 + 0.72 * peelWave)
   }
 
-  // Rigid rotation + gentle sway + 3D stack orbit
-  const baseRot = cfg.rotation * Math.PI / 180
-  const swayRad = cfg.rotSway * Math.PI / 180
-  const sway = swayRad * Math.sin(S.t * 0.18 * (0.35 * cfg.idleSpeed + 0.65 * Math.max(0.25, drive))) * (0.35 * cfg.idleMotion + 0.65 * drive)
-  const orbitRate = cfg.stackOrbit * smoothstep(0.05, 0.4, cfg.stackTilt) * (0.08 * idleScale + 0.28 * drive * (0.4 + energy))
-  S.orbitYaw += dt * orbitRate
-  S.camYaw = baseRot + sway + S.orbitYaw
-
-  const tiltTarget = cfg.stackTilt * 0.94 + cfg.stackTilt * 0.04 * Math.sin(S.t * 0.21) * motion
-  S.camTilt += (tiltTarget - S.camTilt) * (1 - Math.exp(-dt / 0.18))
-
-  // Layer XY parallax offset (strictly rigid translation per layer)
-  const parAmp = 0.011 * cfg.layerOffset * (0.4 + 0.6 * drive + 0.2 * bass) * S.viewScale
-  S.par = [Math.cos(S.t * 0.16 * (0.5 + drive)) * parAmp, Math.sin(S.t * 0.12 * (0.5 + drive)) * parAmp]
-
-  // Sweep highlight position
-  S.sweepClock += dt * cfg.sweepSpeed * (0.14 * idleScale + 0.55 * drive * (0.45 + 0.4 * mid))
-
-  // Peel cycle
-  const slots = activeLayerSlots()
-  S.peelClock += dt * cfg.peelSpeed * (0.18 * idleScale + 0.45 * drive)
-  const pPos = S.peelClock % slots.length
-  const pIdx = Math.floor(pPos)
-  const pFrac = pPos - pIdx
-  S.peelActive = slots[pIdx]
-  const peelWave = smoothstep(0.18, 0.48, pFrac) * (1 - smoothstep(0.68, 0.96, pFrac))
-  S.peelAmt = cfg.peelAmount * (0.28 + 0.72 * peelWave)
-
-  S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 1.8 : 4.5), 0, 1)
+  S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 2.2 : 5.0), 0, 1)
 
   return {raw, drive, bass, mid, high, kick, energy}
 }
 
 function render(a) {
   if (!board) return
+  const {raw, drive, bass, mid, high, kick, energy} = a
+  const post = {
+    uChroma: cfg.chroma * 0.45 * (1 + 0.18 * kick + 0.15 * high),
+    uExposure: cfg.exposure,
+    uSaturation: cfg.saturation,
+    uTime: S.t,
+    uGlitch: S.glitch,
+    uKick: Math.min(1.0, kick),
+    uBloom: cfg.bloom * (0.82 + 0.18 * S.smoothDrive + 0.08 * S.smoothBass),
+    uBloomThr: cfg.bloomThreshold,
+    uGrain: cfg.grain * (1 + 0.2 * (1 - S.smoothDrive)),
+    uScanlines: cfg.scanlines,
+    uVignette: cfg.vignette,
+  }
+
+  if (board.is3D) {
+    const sA = screenAspect()
+    const isCern = board.type === 'cern'
+    const isTables = board.type === 'tables'
+    const swayScale = cfg.flySway * (isCern ? 0.85 : isTables ? 0.42 : 0.40)
+    const camX = Math.sin(S.swayPhase) * swayScale
+    const camY = Math.cos(S.swayPhase * 0.73) * swayScale * 0.65 + (isCern ? 0.28 : 0)
+    // Gentle look-ahead steering so camera glides naturally through the corridor
+    const lookX = Math.sin(S.swayPhase + 0.45) * swayScale * 0.72
+    const lookY = Math.cos((S.swayPhase + 0.45) * 0.73) * swayScale * 0.48 + (isCern ? 0.14 : 0)
+    const bank = Math.sin(S.rollPhase) * 0.18 * cfg.flyRoll
+    const up = [Math.sin(bank), Math.cos(bank), 0]
+
+    const fovDeg = clamp(cfg.flyFov - kick * cfg.beatZoom * 38, 32, 98)
+    const fovRad = fovDeg * Math.PI / 180
+    const view = mat4LookAt([camX, camY, -S.flyZ], [lookX, lookY, -S.flyZ - 4.5], up)
+    const proj = mat4Perspective(fovRad, sA, 0.05, 120.0)
+
+    const baseFogEnd = isCern ? 13.0 : isTables ? 11.5 : 5.4
+    const fogEnd = baseFogEnd / Math.max(0.25, cfg.flyFog)
+    const fogStart = fogEnd * 0.12
+
+    const frame = {
+      view, proj, w: scene.RW, h: scene.RH,
+      lineWidth: cfg.flyLineWidth,
+      glow: cfg.flyGlow,
+      fogStart, fogEnd,
+      nearFade0: 0.12,
+      nearFade1: 0.52,
+      hue: cfg.hueShift + S.hue,
+      beatPhase: raw.beatPhase,
+      beatTotal: S.beatTotal,
+      beatN: raw.beatCount,
+      drive: S.smoothDrive,
+      kick: Math.min(1.0, kick),
+      beatWave: cfg.flyBeatWave,
+      colors: [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via],
+    }
+
+    const trailU = {
+      uDecay: clamp(cfg.trails * 0.88, 0, 0.88),
+      uTrailShift: cfg.trailShift,
+      uIntensity: cfg.intensity * (0.92 + 0.14 * S.smoothDrive + 0.06 * S.smoothBass),
+      uBoardFade: S.boardFade,
+      uBgTint: pal.inA,
+    }
+
+    scene.render3D((w, h) => {
+      frame.w = w; frame.h = h
+      board.world.render({cfg, flyZ: S.flyZ, camX, camY, bass: S.smoothBass, mid, high, kick, drive: S.smoothDrive, frame})
+    }, trailU, post)
+    return
+  }
+
+  // ---- Classic v2 2D rendering path ----
   const L = cfg.layers
   const A = board.bd.aspect
   const sA = screenAspect()
-  const {raw, drive, bass, mid, high, kick, energy} = a
-
   const b = focusBounds(A, sA, S.viewScale, S.camYaw, S.camTilt)
-  const driftPhase = S.t * cfg.driftSpeed * (0.18 * cfg.idleSpeed + 0.48 * Math.max(0.15, drive))
-  const driftR = cfg.driftAmount * S.viewScale * (0.45 * cfg.idleMotion + 0.55 * Math.max(0.25, drive))
-  const fx0 = lerp(A * 0.5, S.focus[0], cfg.panRange) + Math.cos(driftPhase) * driftR
-  const fy0 = lerp(0.5, S.focus[1], cfg.panRange) + Math.sin(driftPhase * 0.77) * driftR * 0.8
+  const driftR = cfg.driftAmount * S.viewScale * (0.45 * cfg.idleMotion + 0.55 * Math.max(0.25, S.smoothDrive))
+  const fx0 = lerp(A * 0.5, S.focus[0], cfg.panRange) + Math.cos(S.driftPhase) * driftR
+  const fy0 = lerp(0.5, S.focus[1], cfg.panRange) + Math.sin(S.driftPhase * 0.77) * driftR * 0.8
   const fx = cfg.zoom >= 1.0 ? clamp(fx0, b.minX, b.maxX) : lerp(A * 0.5, clamp(fx0, b.minX, b.maxX), 0.35)
   const fy = cfg.zoom >= 1.0 ? clamp(fy0, b.minY, b.maxY) : lerp(0.5, clamp(fy0, b.minY, b.maxY), 0.35)
 
@@ -462,29 +599,29 @@ function render(a) {
     uBass: bass,
     uMid: mid,
     uHigh: high,
-    uKick: kick,
+    uKick: Math.min(1.1, kick),
     uEnergy: energy,
     uGlitch: S.glitch,
     uFillLod: Math.max(1, Math.log2(board.bd.W / Math.max(1, board.bd.info.widthMm) * 1.1)),
     uHollow: board.bd.info.hasPours ? 1.0 : 0.0,
-    uDecay: clamp(cfg.trails * 0.92, 0, 0.92),
+    uDecay: clamp(cfg.trails * 0.90, 0, 0.90),
     uTrailShift: cfg.trailShift,
     uHue: cfg.hueShift + S.hue,
-    uIntensity: cfg.intensity * (0.86 + 0.22 * drive + 0.08 * bass),
+    uIntensity: cfg.intensity * (0.86 + 0.18 * S.smoothDrive + 0.06 * S.smoothBass),
     uBoardFade: S.boardFade,
-    uDrive: drive,
+    uDrive: S.smoothDrive,
     uIdleMotion: cfg.idleMotion,
     uInners: Math.min(3, board.bd.info.inner || 0),
     uViewScale: S.viewScale,
     uCamYaw: S.camYaw,
     uCamTilt: S.camTilt,
     uCamDist: camDist,
-    uLayerSep: cfg.layerSep * (0.72 + 0.28 * drive + 0.16 * bass + 0.12 * kick),
+    uLayerSep: cfg.layerSep * (0.72 + 0.26 * S.smoothDrive + 0.12 * S.smoothBass + 0.08 * kick),
     uPeelAmt: S.peelAmt,
     uPeelActive: S.peelActive,
     uPeelDim: cfg.peelDim,
-    uPulseStrength: cfg.pulseStrength * (0.55 + 0.45 * drive + 0.25 * mid),
-    uPulseSpeed: cfg.pulseSpeed * (0.42 + 0.58 * drive),
+    uPulseStrength: cfg.pulseStrength * (0.55 + 0.40 * S.smoothDrive + 0.18 * mid),
+    uPulseSpeed: cfg.pulseSpeed * (0.45 + 0.55 * S.smoothDrive),
     uPulseWidth: cfg.pulseWidth,
     uNetFlash: cfg.netFlash,
     uSparkle: cfg.sparkle,
@@ -492,7 +629,7 @@ function render(a) {
     uSweepPos: sweepPos,
     uSweepWidth: cfg.sweepWidth,
     uSweepDir: sweepDir,
-    uFlicker: cfg.flicker * (0.2 + 0.8 * high),
+    uFlicker: cfg.flicker * (0.2 + 0.6 * high),
     uFocus: [fx, fy],
     uPar: S.par,
     uShow0: [+L.top, +L.bottom, +L.inner, +L.silk],
@@ -503,24 +640,13 @@ function render(a) {
     uCPad: pal.pad, uCVia: pal.via, uCSilk: pal.silk, uCEdge: pal.edge,
   }
 
-  scene.render(U, {
-    uChroma: cfg.chroma * 0.5 * (1 + 0.25 * kick + 0.2 * high),
-    uExposure: cfg.exposure,
-    uSaturation: cfg.saturation,
-    uTime: S.t,
-    uGlitch: S.glitch,
-    uKick: kick,
-    uBloom: cfg.bloom * (0.8 + 0.25 * drive + 0.12 * bass),
-    uBloomThr: cfg.bloomThreshold,
-    uGrain: cfg.grain * (1 + 0.25 * (1 - drive)),
-    uScanlines: cfg.scanlines,
-    uVignette: cfg.vignette,
-  })
+  scene.render(U, post)
 }
 
 // ---------------------------------------------------------------- resolution / loop
 const canvas = $('c')
 let scene
+let fly3d
 let quality = 1
 let renderHeld = false
 
@@ -533,7 +659,7 @@ function resize() {
   scene.resize(w, h)
 }
 
-let last = performance.now(), ftAvg = 16, perfT = 0, meterTick = 0
+let last = performance.now(), ftAvg = 16.6, perfT = 0, meterTick = 0
 function frame(now) {
   const rawDt = Math.max(0, (now - last) / 1000), dt = Math.min(0.05, rawDt)
   last = now
@@ -541,12 +667,12 @@ function frame(now) {
     const a = update(dt, Math.min(0.5, rawDt))
     render(a)
     if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label)
-    ftAvg = lerp(ftAvg, dt * 1000, 0.05)
+    ftAvg = lerp(ftAvg, rawDt * 1000, 0.08)
     perfT += dt
     if (perfT > 2.5) {
       perfT = 0
-      if (ftAvg > 19 && quality > 0.5) { quality = Math.max(0.5, quality * 0.85); resize() }
-      else if (ftAvg < 14 && quality < 1) { quality = Math.min(1, quality / 0.9); resize() }
+      if (ftAvg > 19.5 && quality > 0.6) { quality = Math.max(0.6, quality * 0.88); resize() }
+      else if (ftAvg < 14.5 && quality < 1) { quality = Math.min(1, quality / 0.92); resize() }
     }
   }
   requestAnimationFrame(frame)
@@ -648,6 +774,9 @@ function wire() {
     else if (k === 'm') handleSound('mic')
     else if (k === 't') handleSound('tab')
     else if (k === 'i') handleSound('off')
+    else if (k === '1') selectCadType('pcb3d')
+    else if (k === '2') selectCadType('cern')
+    else if (k === '3') selectCadType('tables')
     else if (k === 'n') cycleSample(1)
     else if (k === 'b' && e.shiftKey) cycleSample(-1)
     else if (k === 'b') cycleSample(1)
@@ -700,6 +829,7 @@ window.__viz = {
   async setSample(id) { await selectSampleById(id, {fast: true}) },
   setPanel(on) { togglePanel(on) },
   setIdle(on) { document.body.classList.toggle('idle', !!on) },
+  fps: () => +(1000 / Math.max(1, ftAvg)).toFixed(1),
   async playAudioBase64(b64, label = 'SYNTH') {
     const bin = atob(b64), u8 = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i)
@@ -717,19 +847,27 @@ window.__viz = {
     visualDelay: audio.visualDelay(),
   }),
   engine: audio,
-  catalog: () => catalog.map(c => ({id: c.id, type: c.type, name: c.name})),
-  board: () => board && {id: board.id, type: board.type, name: board.name, info: board.bd.info},
+  catalog: () => catalog.map(c => ({id: c.id, type: c.type, name: c.name, is3D: !!c.is3D})),
+  board: () => board && {
+    id: board.id, type: board.type, name: board.name, credit: board.credit,
+    is3D: !!board.is3D,
+    info: board.bd ? board.bd.info : (board.world ? board.world.stats : null),
+  },
 }
 
 ;(async function boot() {
   try {
     scene = new Scene(canvas, {capture: CAPTURE})
+    fly3d = new Fly3DContext(scene.gl)
   } catch (e) {
     console.warn(e)
     loader('This visualizer needs WebGL2 (recent Chrome, Edge, Firefox or Safari 15+).')
     return
   }
   resize()
+
+  register3DWorlds(fly3d)
+  register2DSamples()
 
   dock = mountDock({
     sound: 'off',
@@ -749,7 +887,7 @@ window.__viz = {
     onCadType: (typeId, sampleId) => selectCadType(typeId, sampleId),
     onSelectSample: id => selectSampleById(id),
     onImportDrawing: openImport,
-    onResChange: () => { if (board) activateEntry(board, {fast: true}) },
+    onResChange: () => { if (board && !board.is3D) activateEntry(board, {fast: true}) },
     onLayerOverride: (file, type) => {
       if (!board || !board.isGerber) return
       const entry = catalog.find(c => c.id === board.id)

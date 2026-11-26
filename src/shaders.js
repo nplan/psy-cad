@@ -47,24 +47,27 @@ float driveGate(){ return smoothstep(.08, .48, uDrive); }
 
 float netFlash(float id, float salt){
   if (uNetFlash < .005) return 0.;
-  float prob = clamp((.03 + .09 * uKick) * uNetFlash, 0., .75);
-  float pick = step(h11(floor(id * 997.) * .0137 + uBeatN * 1.37 + salt), prob);
-  return pick * exp(-uBeat * 3.0) * driveGate() * min(1.8, .65 + .6 * uNetFlash);
+  float prob = clamp((.03 + .07 * uKick) * uNetFlash, 0., .55);
+  float pick = step(h11(floor(id * 997.) * .0137 + floor(uBeatN) * 1.37 + salt), prob);
+  return pick * exp(-uBeat * 3.6) * driveGate() * min(1.25, .55 + .45 * uNetFlash);
 }
 
 float pulseAt(float ph, float id){
   if (uPulseStrength < .005) return 0.;
-  float spd = (1.5 + 2.3 * h11(id * 91.3)) * uPulseSpeed;
-  float actProb = clamp(mix(.08 * uIdleMotion, .62, uDrive) + uPulseStrength * .16, 0., .95);
+  // Beat-locked smooth wave along traces, capped to prevent washed-out strobing
+  float spd = (0.75 + 0.85 * h11(id * 91.3)) * uPulseSpeed;
+  float actProb = clamp(mix(.08 * uIdleMotion, .52, uDrive) + uPulseStrength * .10, 0., .82);
   float act = step(h11(floor(id * 997.) * .031 + floor(uBeatN * .5) * 1.37), actProb);
-  float sharp = mix(30., 4.5, clamp(uPulseWidth, 0., 1.));
-  return pow(max(0., cos(ph - uTime * spd)), sharp) * act * uPulseStrength;
+  float sharp = mix(22., 4.5, clamp(uPulseWidth, 0., 1.));
+  float wave = pow(max(0., cos(ph - (uBeatN + uBeat) * TAU * 0.25 * spd - uTime * 0.22)), sharp);
+  return min(1.15, wave * act * uPulseStrength * 0.78);
 }
 
 float flick(float salt){
   if (uFlicker < .005) return 1.;
-  float gate = step(.972 - .05 * uGlitch, h11(floor(uTime * 5.) + salt));
-  return 1. - min(.85, uFlicker * gate * .45 * max(uDrive, uIdleMotion * .3));
+  // Beat-locked subtle dip rather than high-frequency strobe
+  float gate = step(.94 - .04 * uGlitch, h11(floor(uBeatN) + salt));
+  return 1. - min(.45, uFlicker * gate * .28 * exp(-uBeat * 5.0) * driveGate());
 }
 
 float sweepBoost(vec2 b){
@@ -81,12 +84,13 @@ vec3 topLayer(vec2 b){
   vec4 C = T(uC0, b) * hollow(uC0, b), N = T(uN, b), P = T(uC4, b);
   float id = N.r, fl = netFlash(id, 0.), pk = pulseAt(ph, id);
   vec3 cT = mix(uCTopA, uCTopB, hueAt(b));
-  float base = .40 + .20 * uKick + .12 * uBass;
-  vec3 col = C.r * uShow0.x * cT * (base + 2.2 * pk + 1.65 * fl);
-  float spGate = clamp(.992 - .065 * uHigh * uDrive * max(.4, uSparkle), .72, .995);
-  float sp = step(spGate, h21(floor(b * vec2(180.)) + floor(uTime * 4.)));
-  col += C.g * uShow1.w * uCPad * (.30 + 1.15 * fl + 1.15 * sp * uHigh * uSparkle + .22 * uKick);
-  col += C.b * uShow1.z * cT * (.35 + .7 * fl);
+  float base = .40 + .16 * uKick + .10 * uBass;
+  float boost = min(1.45, 1.35 * pk + 1.15 * fl);
+  vec3 col = C.r * uShow0.x * cT * (base + boost);
+  float spGate = clamp(.993 - .04 * uHigh * uDrive * max(.35, uSparkle), .82, .996);
+  float sp = step(spGate, h21(floor(b * vec2(160.)) + floor(uBeatN))) * exp(-uBeat * 3.5);
+  col += C.g * uShow1.w * uCPad * (.30 + min(1.1, .90 * fl + .85 * sp * uHigh * uSparkle + .18 * uKick));
+  col += C.b * uShow1.z * cT * (.35 + min(.8, .55 * fl));
   col += P.g * uShow1.z * cT * .05;
   return col * insideB(b) * flick(1.) * sweepBoost(b);
 }
@@ -97,9 +101,10 @@ vec3 botLayer(vec2 b){
   vec4 C = T(uC1, b) * hollow(uC1, b), N = T(uN, b);
   float id = N.g, fl = netFlash(id, 7.), pk = pulseAt(ph + 1.3, id + .37);
   vec3 cB = mix(uCBotA, uCBotB, 1. - hueAt(b));
-  vec3 col = C.r * cB * (.36 + .16 * uKick + .10 * uBass + 2.0 * pk + 1.5 * fl);
-  col += C.g * uShow1.w * cB * (.24 + .8 * fl);
-  col += C.b * uShow1.z * cB * (.32 + .6 * fl);
+  float boost = min(1.35, 1.25 * pk + 1.05 * fl);
+  vec3 col = C.r * cB * (.36 + .14 * uKick + .09 * uBass + boost);
+  col += C.g * uShow1.w * cB * (.24 + min(.8, .65 * fl));
+  col += C.b * uShow1.z * cB * (.32 + min(.7, .5 * fl));
   return col * uShow0.y * insideB(b) * flick(2.) * sweepBoost(b);
 }
 
@@ -229,6 +234,29 @@ void main(){
   vec3 prev = texture(uPrev, uv).rgb * uDecay;
   prev = mix(prev, prev.brg, uTrailShift);
   o = vec4(max(col, prev), 1.);
+}`
+
+export const FS_TRAIL = COMMON + `
+uniform sampler2D uCur, uPrev;
+uniform float uDecay, uTrailShift, uIntensity, uBoardFade;
+uniform vec3 uBgTint;
+void main(){
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec3 cur = texture(uCur, uv).rgb;
+  // Color-preserving luminance soft-cap so overlapping neon geometry NEVER blows out to white
+  float lum = dot(cur, vec3(0.2126, 0.7152, 0.0722));
+  if (lum > 1e-4) {
+    float capped = lum / (1.0 + lum * 0.78);
+    cur *= capped / lum;
+  }
+  // Subtle deep cosmic center glow for 3D depth perception
+  vec2 c = uv - 0.5;
+  float rad = exp(-dot(c, c) * 6.0);
+  cur += uBgTint * rad * 0.032;
+  cur *= uIntensity * uBoardFade;
+  vec3 prev = texture(uPrev, uv).rgb * uDecay;
+  prev = mix(prev, prev.brg, uTrailShift);
+  o = vec4(max(cur, prev), 1.0);
 }`
 
 export const FS_BRIGHT = COMMON + `

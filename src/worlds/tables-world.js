@@ -1,0 +1,450 @@
+// =====================================================================================
+//  WORLD 3: TABLES — Infinite fly-through of numeric & formula spreadsheet sheets
+//  with a runtime exact 2D Euclidean Distance Transform (EDT) SDF glyph atlas.
+// =====================================================================================
+import {mat4Plane} from '../fly3d.js'
+
+const FIRST_CHAR = 32
+const LAST_CHAR = 126
+const CHAR_COUNT = LAST_CHAR - FIRST_CHAR + 1 // 95 printable ASCII glyphs
+const ATLAS_COLS = 16
+const ATLAS_ROWS = 6
+const CELL_PX = 64
+const ATLAS_W = ATLAS_COLS * CELL_PX // 1024
+const ATLAS_H = ATLAS_ROWS * CELL_PX // 384
+
+// Exact linear-time 1D Felzenszwalb-Huttenlocher squared distance transform
+function edt1d(f, n, v, z, out) {
+  let k = 0
+  v[0] = 0
+  z[0] = -1e20
+  z[1] = 1e20
+  for (let q = 1; q < n; q++) {
+    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k])
+    while (s <= z[k]) {
+      k--
+      s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k])
+    }
+    k++
+    v[k] = q
+    z[k] = s
+    z[k + 1] = 1e20
+  }
+  k = 0
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++
+    const d = q - v[k]
+    out[q] = d * d + f[v[k]]
+  }
+}
+
+function edt2d(grid, w, h) {
+  const maxDim = Math.max(w, h)
+  const f = new Float32Array(maxDim)
+  const d = new Float32Array(maxDim)
+  const v = new Int32Array(maxDim)
+  const z = new Float32Array(maxDim + 1)
+
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = grid[y * w + x]
+    edt1d(f, h, v, z, d)
+    for (let y = 0; y < h; y++) grid[y * w + x] = d[y]
+  }
+  for (let y = 0; y < h; y++) {
+    const row = y * w
+    for (let x = 0; x < w; x++) f[x] = grid[row + x]
+    edt1d(f, w, v, z, d)
+    for (let x = 0; x < w; x++) grid[row + x] = Math.sqrt(d[x])
+  }
+}
+
+/** Generate a crisp 1024x384 R8 SDF texture atlas for ASCII 32..126 in ~12ms */
+function buildSdfAtlas(gl) {
+  const cv = document.createElement('canvas')
+  cv.width = ATLAS_W
+  cv.height = ATLAS_H
+  const ctx = cv.getContext('2d')
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, ATLAS_W, ATLAS_H)
+  ctx.fillStyle = '#fff'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = '600 42px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
+
+  for (let i = 0; i < CHAR_COUNT; i++) {
+    const col = i % ATLAS_COLS
+    const row = (i / ATLAS_COLS) | 0
+    const cx = col * CELL_PX + CELL_PX * 0.5
+    const cy = row * CELL_PX + CELL_PX * 0.52
+    ctx.fillText(String.fromCharCode(FIRST_CHAR + i), cx, cy)
+  }
+
+  const img = ctx.getImageData(0, 0, ATLAS_W, ATLAS_H).data
+  const sdf = new Uint8Array(ATLAS_W * ATLAS_H)
+  const INF = 1e12
+  const spread = 8.0
+  const outer = new Float32Array(CELL_PX * CELL_PX)
+  const inner = new Float32Array(CELL_PX * CELL_PX)
+
+  // Compute EDT per 64x64 glyph cell (keeps cells cleanly isolated and fast!)
+  for (let i = 0; i < CHAR_COUNT; i++) {
+    const col = i % ATLAS_COLS
+    const row = (i / ATLAS_COLS) | 0
+    const x0 = col * CELL_PX, y0 = row * CELL_PX
+    for (let y = 0; y < CELL_PX; y++) {
+      for (let x = 0; x < CELL_PX; x++) {
+        const a = img[((y0 + y) * ATLAS_W + (x0 + x)) * 4] / 255
+        const idx = y * CELL_PX + x
+        outer[idx] = a >= 0.5 ? 0 : INF
+        inner[idx] = a < 0.5 ? 0 : INF
+      }
+    }
+    edt2d(outer, CELL_PX, CELL_PX)
+    edt2d(inner, CELL_PX, CELL_PX)
+    for (let y = 0; y < CELL_PX; y++) {
+      for (let x = 0; x < CELL_PX; x++) {
+        const idx = y * CELL_PX + x
+        const sd = inner[idx] - outer[idx]
+        const norm = Math.max(0, Math.min(1, 0.5 + sd / (2 * spread)))
+        sdf[(y0 + y) * ATLAS_W + (x0 + x)] = Math.round(norm * 255)
+      }
+    }
+  }
+
+  const tex = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, ATLAS_W, ATLAS_H, 0, gl.RED, gl.UNSIGNED_BYTE, sdf)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  return tex
+}
+
+// Deterministic PRNG for procedural spreadsheet generation
+function mulberry32(seed) {
+  let a = seed >>> 0
+  return () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const SCHEMAS = [
+  {
+    title: 'QUANT_LEDGER_Q4.XLSX',
+    cols: ['SYM', 'PRICE', 'DELTA', 'CHG%', 'VOL_K', 'SIGMA', 'NET_PNL', 'FORMULA'],
+    colW: [0.95, 1.1, 1.0, 0.95, 1.0, 0.95, 1.2, 1.65],
+    genCell(r, c, rng) {
+      const syms = ['NVDA', 'ASML', 'CERN', 'TSMC', 'ARM', 'AVGO', 'AAPL', 'MSFT', 'AMD', 'KLAC', 'LRCX', 'SNPS']
+      if (c === 0) return {txt: syms[(r * 3 + ((rng() * 12) | 0)) % syms.length], align: 0, role: 5}
+      if (c === 1) return {txt: (40 + rng() * 920).toFixed(2), align: 1, role: 0}
+      if (c === 2) { const v = (rng() - 0.46) * 28; return {txt: (v >= 0 ? '+' : '') + v.toFixed(2), align: 1, role: v >= 0 ? 2 : 3} }
+      if (c === 3) { const v = (rng() - 0.45) * 18; return {txt: (v >= 0 ? '+' : '') + v.toFixed(1) + '%', align: 1, role: v >= 0 ? 2 : 3} }
+      if (c === 4) return {txt: (12 + rng() * 880).toFixed(0), align: 1, role: 1}
+      if (c === 5) return {txt: (0.12 + rng() * 0.85).toFixed(3), align: 1, role: 1}
+      if (c === 6) { const v = (rng() - 0.38) * 9500; return {txt: (v < 0 ? '-' : '') + '$' + Math.abs(v).toFixed(0), align: 1, role: v >= 0 ? 0 : 4} }
+      const fms = [`=SUM(B${r}:E${r})`, `=IRR(C${r}:G${r})`, `=NPV(0.05,G${r})`, `=B${r}*E${r}/100`, `=AVG(C2:C${r + 1})`, `=STDEV(F2:F${r + 1})`]
+      return {txt: fms[r % fms.length], align: 0, role: 4}
+    },
+  },
+  {
+    title: 'LHC_BEAM_TELEMETRY.CSV',
+    cols: ['RUN', 'E_TEV', 'LUM_FB', 'FLUX', 'CHI2', 'ETA', 'SIGMA', 'CALC'],
+    colW: [0.9, 0.95, 1.05, 1.15, 0.95, 0.95, 1.05, 1.6],
+    genCell(r, c, rng) {
+      if (c === 0) return {txt: 'R' + String(4100 + r * 7), align: 0, role: 5}
+      if (c === 1) return {txt: (6.45 + rng() * 0.4).toFixed(3), align: 1, role: 0}
+      if (c === 2) return {txt: (110 + rng() * 65).toFixed(2), align: 1, role: 2}
+      if (c === 3) return {txt: (1 + rng() * 8.9).toFixed(2) + 'e-3', align: 1, role: 1}
+      if (c === 4) return {txt: (0.75 + rng() * 1.65).toFixed(3), align: 1, role: 0}
+      if (c === 5) { const v = (rng() - 0.5) * 4.8; return {txt: (v >= 0 ? '+' : '') + v.toFixed(2), align: 1, role: 1} }
+      if (c === 6) return {txt: (rng() * 5.4).toFixed(2) + 's', align: 1, role: 3}
+      const fms = [`=RMS(D${r}:G${r})`, `=LOG10(D${r})`, `=FFT(B2:B${r + 2})`, `=MAX(C2:C${r + 2})`, `=CHI2(E${r},12)`]
+      return {txt: fms[r % fms.length], align: 0, role: 4}
+    },
+  },
+  {
+    title: 'WREN_V_TIMING_SI.XLSX',
+    cols: ['NET', 'Z0_OHM', 'LEN_MM', 'DLY_PS', 'SKEW', 'LOSS', 'MARGIN', 'EXPR'],
+    colW: [1.0, 1.0, 1.0, 1.0, 0.95, 0.95, 1.05, 1.65],
+    genCell(r, c, rng) {
+      const nets = ['DDR_DQ', 'CLK_P', 'MGT_TX', 'VME_D', 'SPI_CK', 'ETH_RX', 'PCIE_0', 'PWR_3V']
+      if (c === 0) return {txt: nets[r % nets.length] + (r % 10), align: 0, role: 5}
+      if (c === 1) return {txt: (48.5 + rng() * 3.0).toFixed(1), align: 1, role: 0}
+      if (c === 2) return {txt: (14 + rng() * 145).toFixed(1), align: 1, role: 1}
+      if (c === 3) return {txt: (85 + rng() * 780).toFixed(1), align: 1, role: 2}
+      if (c === 4) { const v = (rng() - 0.5) * 14; return {txt: (v >= 0 ? '+' : '') + v.toFixed(1), align: 1, role: Math.abs(v) < 4 ? 2 : 3} }
+      if (c === 5) return {txt: '-' + (0.4 + rng() * 4.2).toFixed(2) + 'dB', align: 1, role: 1}
+      if (c === 6) return {txt: (18 + rng() * 75).toFixed(1) + '%', align: 1, role: 0}
+      const fms = [`=C${r}*6.42`, `=ABS(E${r})<5`, `=MIN(G2:G${r + 1})`, `=SUM(D${r}:E${r})`, `=DB(F${r})`]
+      return {txt: fms[r % fms.length], align: 0, role: 4}
+    },
+  },
+  {
+    title: 'MATRIX_EIGEN_SOLVER.TAB',
+    cols: ['IDX', 'LAM_1', 'LAM_2', 'NORM', 'COND', 'RESID', 'RANK', 'OP'],
+    colW: [0.8, 1.05, 1.05, 1.05, 1.0, 1.15, 0.85, 1.6],
+    genCell(r, c, rng) {
+      if (c === 0) return {txt: 'M' + String(r).padStart(2, '0'), align: 0, role: 5}
+      if (c === 1) return {txt: ((rng() - 0.3) * 12).toFixed(4), align: 1, role: 0}
+      if (c === 2) return {txt: ((rng() - 0.5) * 8).toFixed(4), align: 1, role: 1}
+      if (c === 3) return {txt: (rng() * 42).toFixed(3), align: 1, role: 2}
+      if (c === 4) return {txt: (1 + rng() * 99).toFixed(2), align: 1, role: 0}
+      if (c === 5) return {txt: (1 + rng() * 8.9).toFixed(1) + 'e-6', align: 1, role: 3}
+      if (c === 6) return {txt: String(16 + ((rng() * 48) | 0)), align: 1, role: 1}
+      const fms = [`=DET(B${r}:D${r})`, `=SVD(B2:E${r + 2})`, `=DOT(B${r},C${r})`, `=NORM(D${r}:F${r})`, `=TR(B2:E6)`]
+      return {txt: fms[r % fms.length], align: 0, role: 4}
+    },
+  },
+]
+
+function buildSheetGeometry(fly, seed) {
+  const rng = mulberry32(seed)
+  const schema = SCHEMAS[seed % SCHEMAS.length]
+  const nCols = schema.cols.length
+  const nRows = 18 + ((rng() * 6) | 0) // 18..23 data rows + header + totals
+
+  const sheetW = 3.25
+  const sheetH = 2.15
+  const left = -sheetW * 0.5
+  const top = sheetH * 0.5
+
+  // Compute column X boundaries (row-index gutter + data columns)
+  const gutterW = 0.24
+  const totalWeight = schema.colW.reduce((a, b) => a + b, 0)
+  const colX = [left, left + gutterW]
+  let acc = left + gutterW
+  for (let c = 0; c < nCols; c++) {
+    acc += ((sheetW - gutterW) * schema.colW[c]) / totalWeight
+    colX.push(acc)
+  }
+
+  // Row Y boundaries: title bar + col letters + col headers + data rows + totals row
+  const titleH = 0.13
+  const headerH = 0.12
+  const footerH = 0.12
+  const bodyH = sheetH - titleH - headerH - footerH
+  const rowH = bodyH / nRows
+
+  const lines = []  // 10 floats/seg
+  const quads = []  // 10 floats/quad
+  const glyphs = [] // 12 floats/glyph
+
+  const addLine = (x0, y0, x1, y1, w, alpha, role, lseed) => {
+    lines.push(x0, y0, 0, x1, y1, 0, w, alpha, role, lseed)
+  }
+  const addQuad = (x0, y0, x1, y1, role, qseed, alpha) => {
+    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5
+    const hx = Math.abs(x1 - x0) * 0.5, hy = Math.abs(y1 - y0) * 0.5
+    quads.push(cx, cy, 0, hx, hy, 0, 3.0, role, qseed, alpha)
+  }
+  const addText = (str, x0, x1, yBot, yTop, align, role, rowSeed, colSeed, alpha = 0.92, scale = 0.74) => {
+    const h = (yTop - yBot) * scale
+    const adv = h * 0.60
+    const gw = h * 0.92
+    const maxChars = Math.max(1, Math.floor(((x1 - x0) - 0.04) / adv))
+    const s = str.length > maxChars ? str.slice(0, maxChars) : str
+    const totalW = s.length * adv
+    let x = align === 1 ? (x1 - 0.028 - totalW) : align === 2 ? ((x0 + x1 - totalW) * 0.5) : (x0 + 0.028)
+    const y = (yBot + yTop - h) * 0.5
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i)
+      if (code > FIRST_CHAR && code <= LAST_CHAR) {
+        const idx = code - FIRST_CHAR
+        const gx = (idx % ATLAS_COLS) / ATLAS_COLS
+        const gy = ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS
+        glyphs.push(
+          x - (gw - adv) * 0.5, y, gw, h,
+          gx, gy, 1 / ATLAS_COLS, 1 / ATLAS_ROWS,
+          role, rowSeed, colSeed, alpha
+        )
+      }
+      x += adv
+    }
+  }
+
+  const yTitleBot = top - titleH
+  const yHeadBot = yTitleBot - headerH
+  const yBodyBot = -sheetH * 0.5 + footerH
+  const yBot = -sheetH * 0.5
+
+  // Outer glowing border
+  addLine(left, top, left + sheetW, top, 0.0085, 0.85, 3, 0.1)
+  addLine(left + sheetW, top, left + sheetW, yBot, 0.0085, 0.85, 3, 0.2)
+  addLine(left + sheetW, yBot, left, yBot, 0.0085, 0.85, 3, 0.3)
+  addLine(left, yBot, left, top, 0.0085, 0.85, 3, 0.4)
+
+  // Title & Header backing strips
+  addQuad(left, yTitleBot, left + sheetW, top, 1, 0.1, 0.11)
+  addQuad(left, yHeadBot, left + sheetW, yTitleBot, 2, 0.2, 0.14)
+  addQuad(left, yBot, left + sheetW, yBodyBot, 0, 0.95, 0.13) // totals bar
+  addQuad(left, yBot, colX[1], yHeadBot, 5, 0.05, 0.07)       // row index gutter
+
+  // Title text & sheet metadata
+  addText(`${schema.title}   [SHEET #${String((seed % 99) + 1).padStart(2, '0')}]`, left + 0.02, left + sheetW * 0.72, yTitleBot, top, 0, 3, 0, 0, 0.95, 0.66)
+  addText(`fx =SUM(B2:H${nRows + 1})`, left + sheetW * 0.68, left + sheetW - 0.02, yTitleBot, top, 1, 4, 0, 0.9, 0.88, 0.62)
+
+  // Header divider lines
+  addLine(left, yTitleBot, left + sheetW, yTitleBot, 0.0055, 0.72, 2, 0.25)
+  addLine(left, yHeadBot, left + sheetW, yHeadBot, 0.0065, 0.82, 3, 0.35)
+  // Double totals separator
+  addLine(left, yBodyBot + 0.008, left + sheetW, yBodyBot + 0.008, 0.0045, 0.68, 0, 0.85)
+  addLine(left, yBodyBot, left + sheetW, yBodyBot, 0.0045, 0.68, 0, 0.86)
+
+  // Vertical column grid lines + column headers
+  addText('#', colX[0], colX[1], yHeadBot, yTitleBot, 2, 5, 0.02, 0, 0.82, 0.66)
+  for (let c = 0; c < nCols; c++) {
+    const x0 = colX[c + 1], x1 = colX[c + 2]
+    addLine(x0, yBot, x0, yTitleBot, c === 0 ? 0.0052 : 0.0028, c === 0 ? 0.62 : 0.32, 5, (c + 1) / (nCols + 1))
+    const colLetter = String.fromCharCode(65 + c)
+    addText(`${colLetter}:${schema.cols[c]}`, x0, x1, yHeadBot, yTitleBot, c === 0 ? 0 : 2, 3, 0.04, (c + 1) / nCols, 0.94, 0.64)
+  }
+
+  // Horizontal row lines + cells + real numeric & formula glyphs
+  for (let r = 0; r < nRows; r++) {
+    const yTop = yHeadBot - r * rowH
+    const yLow = yTop - rowH
+    const rowSeed = (r + 1) / (nRows + 2)
+    if (r > 0) {
+      addLine(left, yTop, left + sheetW, yTop, 0.0024, (r % 5 === 0) ? 0.42 : 0.22, 5, rowSeed)
+    }
+    // Subtle zebra / active cell highlight
+    if (r % 4 === 1) {
+      addQuad(colX[1], yLow, left + sheetW, yTop, 2, rowSeed, 0.04)
+    }
+    addText(String(r + 1).padStart(2, '0'), colX[0], colX[1], yLow, yTop, 2, 5, rowSeed, 0, 0.72, 0.68)
+
+    for (let c = 0; c < nCols; c++) {
+      const cell = schema.genCell(r + 1, c, rng)
+      const colSeed = (c + 1) / nCols
+      if (rng() > 0.91) {
+        addQuad(colX[c + 1] + 0.008, yLow + 0.005, colX[c + 2] - 0.008, yTop - 0.005, cell.role, rowSeed * 0.7 + colSeed * 0.3, 0.14)
+      }
+      addText(cell.txt, colX[c + 1], colX[c + 2], yLow, yTop, cell.align, cell.role, rowSeed, colSeed, 0.90, 0.70)
+    }
+  }
+
+  // Totals / summary row at bottom
+  addText('TOT', colX[0], colX[1], yBot, yBodyBot, 2, 3, 0.98, 0, 0.95, 0.62)
+  for (let c = 0; c < nCols; c++) {
+    const colSeed = (c + 1) / nCols
+    let val
+    if (c === 0) val = `N=${nRows}`
+    else if (c === nCols - 1) val = `=SUM(B${nRows + 1}:G${nRows + 1})`
+    else val = (100 + rng() * 9800).toFixed(c % 2 === 0 ? 1 : 2)
+    addText(val, colX[c + 1], colX[c + 2], yBot, yBodyBot, c === 0 || c === nCols - 1 ? 0 : 1, 3, 0.98, colSeed, 0.95, 0.65)
+  }
+
+  return {
+    lines: fly.createLineVAO(new Float32Array(lines)),
+    quads: fly.createQuadVAO(new Float32Array(quads)),
+    glyphs: fly.createGlyphVAO(new Float32Array(glyphs)),
+    glyphCount: glyphs.length / 12,
+    lineCount: lines.length / 10,
+  }
+}
+
+const hash1 = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453123; return s - Math.floor(s) }
+
+export class TablesFlyWorld {
+  constructor(fly) {
+    this.fly = fly
+    this.ready = false
+    this.atlasTex = null
+    this.sheets = []
+    this.meta = {
+      id: 'tables',
+      name: 'Infinite Spreadsheets',
+      credit: 'Tables: Procedural SDF Numeric Grids',
+    }
+    this.stats = {}
+  }
+
+  async load(onStatus) {
+    if (this.ready) return
+    onStatus && onStatus('GENERATING SDF GLYPH ATLAS')
+    this.atlasTex = buildSdfAtlas(this.fly.gl)
+    onStatus && onStatus('BUILDING SPREADSHEET SHEETS')
+    const poolSize = 8
+    let totalGlyphs = 0, totalLines = 0
+    for (let i = 0; i < poolSize; i++) {
+      const sh = buildSheetGeometry(this.fly, 1001 + i * 37)
+      this.sheets.push(sh)
+      totalGlyphs += sh.glyphCount
+      totalLines += sh.lineCount
+    }
+    this.stats = {
+      sheetsInPool: poolSize,
+      avgGlyphsPerSheet: Math.round(totalGlyphs / poolSize),
+      avgLinesPerSheet: Math.round(totalLines / poolSize),
+      atlasSize: `${ATLAS_W}x${ATLAS_H}`,
+    }
+    this.ready = true
+  }
+
+  render(ctx) {
+    if (!this.ready) return
+    const {gl} = this.fly
+    const {cfg, flyZ, camX, camY, frame} = ctx
+
+    const sheetGap = 1.65 * cfg.flySpacing * (1.0 + 0.05 * ctx.bass)
+    const fogEnd = frame.fogEnd * 1.45
+    const tFrame = {...frame, fogEnd, nearFade0: 0.22, nearFade1: 0.78}
+    const density = Math.max(0.2, Math.min(1.0, cfg.flyDensity))
+
+    const kMin = Math.floor((flyZ - 0.1) / sheetGap)
+    const kMax = Math.floor((flyZ + fogEnd) / sheetGap)
+
+    // Precompute visible sheet transforms along -Z
+    const visible = []
+    for (let k = kMin; k <= kMax; k++) {
+      const d = k * sheetGap
+      if (d < flyZ + 0.12 || d > flyZ + fogEnd) continue
+      const sh = this.sheets[((k % this.sheets.length) + this.sheets.length) % this.sheets.length]
+      const offX = (hash1(k * 4.71) - 0.5) * 0.72 + camX * 0.35
+      const offY = (hash1(k * 8.13) - 0.5) * 0.44 + camY * 0.35
+      const rotZ = (hash1(k * 13.37) - 0.5) * 0.14
+      const sc = 0.92 + hash1(k * 2.91) * 0.22
+      const model = mat4Plane(offX, offY, -d, rotZ, sc, sc, 1)
+      visible.push({sh, model, hueOff: k * 0.38})
+    }
+
+    // Pass 1: Translucent header / totals / active-cell highlight backing quads
+    const pQuad = this.fly.progQuad
+    this.fly.bindCommon(pQuad, tFrame)
+    for (const v of visible) {
+      gl.uniformMatrix4fv(pQuad.u.uModel, false, v.model)
+      gl.uniform1f(pQuad.u.uHue, frame.hue + v.hueOff)
+      gl.bindVertexArray(v.sh.quads.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
+    }
+
+    // Pass 2: Dense spreadsheet gridlines & double totals frame
+    const pLine = this.fly.progLine
+    this.fly.bindCommon(pLine, tFrame)
+    for (const v of visible) {
+      gl.uniformMatrix4fv(pLine.u.uModel, false, v.model)
+      gl.uniform1f(pLine.u.uHue, frame.hue + v.hueOff)
+      gl.bindVertexArray(v.sh.lines.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.lines.count)
+    }
+
+    // Pass 3: Razor-sharp SDF numeric, header & formula glyphs (1 instanced draw per sheet!)
+    const pGlyph = this.fly.progGlyph
+    this.fly.bindCommon(pGlyph, tFrame)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex)
+    gl.uniform1i(pGlyph.u.uAtlas, 0)
+    for (const v of visible) {
+      const n = Math.max(1, Math.floor(v.sh.glyphs.count * density))
+      gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
+      gl.uniform1f(pGlyph.u.uHue, frame.hue + v.hueOff)
+      gl.bindVertexArray(v.sh.glyphs.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n)
+    }
+  }
+}

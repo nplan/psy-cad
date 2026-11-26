@@ -1,7 +1,7 @@
 // =====================================================================================
 //  DOCK — three separate floating liquid-glass pills (Sound, CAD type, Theme)
 //  plus a floating liquid-glass Fullscreen button at bottom center.
-//  Reuses PR #4's liquid-glass lens & specular rim styling without morphing.
+//  Includes fix for pill background compositing pop (no filter transition on #dock).
 // =====================================================================================
 import {CAD_TYPES, PALETTES, PALETTE_LIST} from './config.js'
 
@@ -9,6 +9,9 @@ const I = {
   off:       '<path d="M4 9.5h3l4-3.5v12l-4-3.5H4z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>',
   mic:       '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M9 21h6"/>',
   tab:       '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 8.5h18M6 6.5h.01M8.5 6.5h.01"/><path d="M7 14.5h1.5l1.2-2.5 2 5 1.6-3.5 1.2 1H17"/>',
+  pcb3d:     '<path d="M12 3L3 7.8 12 12.6 21 7.8 12 3z"/><path d="M3 12l9 4.8L21 12"/><path d="M3 16.2L12 21l9-4.8"/>',
+  cern:      '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.4"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"/>',
+  tables:    '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M3.5 14h17M9 9v10.5M14.5 9v10.5"/>',
   pcb:       '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 7V3.5M14 7V3.5M10 20.5V17M14 20.5V17M7 10H3.5M7 14H3.5M20.5 10H17M20.5 14H17"/><circle cx="12" cy="12" r="1.3"/>',
   schematic: '<circle cx="6" cy="7" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="8" cy="18" r="1.6"/><path d="M7.4 7.8L16.5 11.2M7.2 8.6L7.6 16.4M9.6 17.6L16.6 13"/>',
   chip:      '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M8 4v16M12 4v16M16 4v16M4 8h16M4 12h16M4 16h16" opacity=".55"/>',
@@ -34,7 +37,7 @@ export function mountDock(opts) {
   const fsBtn = document.getElementById('bFs')
   const state = {
     sound: opts.sound || 'off',
-    cad: opts.cad || 'pcb',
+    cad: opts.cad || 'pcb3d',
     theme: opts.theme || 'neon',
   }
   const groups = {
@@ -43,7 +46,7 @@ export function mountDock(opts) {
       {id: 'mic', name: 'Mic', icon: 'mic'},
       {id: 'tab', name: 'Tab', icon: 'tab'},
     ],
-    cad: CAD_TYPES.map(t => ({id: t.id, name: t.name, icon: t.icon})),
+    cad: CAD_TYPES.map(t => ({id: t.id, name: t.name, icon: t.icon, world3d: !!t.world3d})),
     theme: PALETTE_LIST.map(t => ({id: t.id, name: t.name})),
   }
 
@@ -81,15 +84,27 @@ export function mountDock(opts) {
       }
 
       const menu = pill.querySelector('.dd-menu')
-      let html = groups[k].map(o => {
-        const sel = o.id === state[k]
-        const lead = k === 'theme'
-          ? dots(o.id)
-          : (k === 'sound' ? `<span class="live ${o.id === 'off' ? 'off' : ''}"></span>` : '') + svg(o.icon)
-        return `<button class="opt${sel ? ' sel' : ''}" data-v="${o.id}">${lead}<span>${o.name}</span>${svg('check', 'ico check')}</button>`
-      }).join('')
+      let html = ''
       if (k === 'cad') {
+        const flyWorlds = groups.cad.filter(o => o.world3d)
+        const classic2d = groups.cad.filter(o => !o.world3d)
+        const optHtml = o => {
+          const sel = o.id === state.cad
+          return `<button class="opt${sel ? ' sel' : ''}" data-v="${o.id}">${svg(o.icon)}<span>${o.name}</span>${svg('check', 'ico check')}</button>`
+        }
+        html += `<div class="menu-lbl">3D Fly-Through</div>`
+        html += flyWorlds.map(optHtml).join('')
+        html += `<div class="menu-div"></div><div class="menu-lbl">Classic 2D</div>`
+        html += classic2d.map(optHtml).join('')
         html += `<div class="menu-div"></div><button class="opt opt-import" data-action="import">${svg('upload')}<span>Import file…</span></button>`
+      } else {
+        html = groups[k].map(o => {
+          const sel = o.id === state[k]
+          const lead = k === 'theme'
+            ? dots(o.id)
+            : (k === 'sound' ? `<span class="live ${o.id === 'off' ? 'off' : ''}"></span>` : '') + svg(o.icon)
+          return `<button class="opt${sel ? ' sel' : ''}" data-v="${o.id}">${lead}<span>${o.name}</span>${svg('check', 'ico check')}</button>`
+        }).join('')
       }
       menu.innerHTML = html
     })
@@ -143,11 +158,11 @@ export function mountDock(opts) {
   document.addEventListener('fullscreenchange', renderFs)
   document.addEventListener('webkitfullscreenchange', renderFs)
 
-  // Apply liquid-glass SVG lens refraction to each pill background and dropdown menu.
+  // Render labels BEFORE computing liquid-glass lens dimensions so sizes are final immediately
+  render()
   dock.querySelectorAll('.pill-bg').forEach(el => { try { glassify(el) } catch (e) {} })
   dock.querySelectorAll('.dd-menu').forEach(el => { try { glassify(el) } catch (e) {} })
 
-  render()
   const open = new URLSearchParams(location.search).get('open')
   if (open) {
     const pill = dock.querySelector(`.pill[data-key="${open}"]`)
@@ -178,9 +193,11 @@ function glassify(el) {
   f.setAttribute('color-interpolation-filters', 'sRGB')
   defs.appendChild(f)
   const scale = +(el.dataset.refract || 24)
+  let lastW = 0, lastH = 0
   const upd = () => {
     const w = Math.max(2, Math.round(el.offsetWidth)), h = Math.max(2, Math.round(el.offsetHeight))
-    if (w < 4 || h < 4 || w * h > 400000) return
+    if (w < 4 || h < 4 || w * h > 400000 || (w === lastW && h === lastH)) return
+    lastW = w; lastH = h
     const r = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, w / 2, h / 2)
     const bevel = Math.min(+(el.dataset.bevel || 16), w / 2, h / 2)
     const url = lensMap(w, h, r, bevel)
@@ -192,7 +209,14 @@ function glassify(el) {
   el.style.backdropFilter = el.style.webkitBackdropFilter = `url(#${id}) ${base}`
   upd()
   let to
-  if (window.ResizeObserver) new ResizeObserver(() => { clearTimeout(to); to = setTimeout(upd, 80) }).observe(el)
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => {
+      const w = Math.round(el.offsetWidth), h = Math.round(el.offsetHeight)
+      if (w === lastW && h === lastH) return
+      clearTimeout(to)
+      to = setTimeout(upd, 60)
+    }).observe(el)
+  }
 }
 
 function lensMap(w, h, r, bevel) {

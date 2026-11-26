@@ -1,48 +1,55 @@
 # Psy-CAD
 
-A browser music visualizer for CAD drawings with a futuristic, psychedelic neon look: pick a bundled drawing or drop your own CAD file onto the page, turn on microphone or tab audio, and watch it react on the beat.
+A browser music visualizer for real CAD engineering data with a futuristic, psychedelic neon look: fly infinitely through a 12-layer CERN PCB stack, real CERN LHC detector wireframe geometry, or glowing SDF numeric spreadsheets — or drop your own 2D CAD file onto the page — turn on microphone or tab audio, and watch it react on the beat.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev).
 
-Double-click `index.html`. Works offline from `file://` (everything — code, four real PCB Gerber boards, and bundled CAD samples for all 7 drawing types — is embedded in a single ~4 MB file). Needs WebGL2 (recent Chrome, Edge, Firefox, or Safari 15+). Chrome or Edge is needed for tab-audio capture.
+Open `index.html` over HTTP (e.g. Cloudflare Pages or any local static server so the lazy-loaded `data/*.bin` world assets can stream in on demand). Needs WebGL2 (recent Chrome, Edge, Firefox, or Safari 15+). Chrome or Edge is needed for tab-audio capture.
 
-## What's in Psy-CAD v2
+## What's in Psy-CAD v3
 
-- **One unified, fully tunable visualization** — merges the best of Cruise, Stack, Peel, Trace, and Sweep into a single rigid-transform renderer where every aspect is a live knob: zoom (default zoomed in so the drawing fills the screen), camera drift & pan, 3D stack tilt & orbit, layer stacking & parallax offset, rigid layer peel & isolation, geodesic trace pulses, beat net flashes, pad sparkle, sweep highlight band, trails, bloom, glitch, flicker, colour fringe, per-band audio reactivity, beat response, and idle motion. Rigid transforms only — never warps or bends the geometry.
+- **Infinite 3D Fly-Through Worlds** — chosen one world at a time in the **CAD type** liquid-glass pill, lazy-loading each world's pre-baked binary asset on demand:
+  1. **PCB (`pcb3d`) — CERN WREN-V 12-Layer Stack**: Real KiCad 9 demo board `vme-wren` (160×233 mm, 12 copper layers, ~32.5k tracks/arcs, 13.6k decimated keyhole-free pour contours, 7.4k pads, 4.9k vias/THT barrels, 8.6k silkscreen segments, CERN-OHL-W-2.0+), pre-baked offline from the ~70 MB `.kicad_pcb` into a **412 KB** deflated binary (`data/wren-v.bin`). All 12 copper layers stack along the flight axis with depth gaps and glowing 3D via tunnels connecting layers, repeating seamlessly with mirroring, stack reversal, rotation, offset, and hue shifts.
+  2. **CERN Detector (`cern`) — LHC ATLAS & CMS Wireframes**: Real CERN detector geometries from ROOT (`atlas.root` and `cms.root`), pre-baked offline via `jsroot` into compact instanced edge wireframes (`data/cern-atlas.bin` **101 KB**, `data/cern-cms.bin` **75 KB**) covering all major subsystems (beam pipe, inner detector, calorimeters, 8-fold toroid magnet, muon spectrometer). Flies endlessly down the beam axis through ATLAS, CMS, or an alternating ATLAS ↔ CMS chain with azimuthal twist and variation.
+  3. **Tables (`tables`) — Infinite Numeric Spreadsheets**: Procedurally generated dense spreadsheets (0 KB network asset) with real numeric digits, headers, totals, and formula columns rendered via a runtime 1024×384 signed-distance-field (SDF) glyph atlas, gliding sheet after sheet into depth fog.
+- **Classic 2D CAD types kept below a divider** — all 7 v2 CAD types (Gerber PCB, KiCad schematic, GDSII chip, DXF mechanical & floor plan, GeoJSON topo, CSV data) plus drag-and-drop / file import remain accessible below the three v3 worlds in the CAD pill.
+- **Calm, beat-locked music reactivity** — AudioWorklet 128-sample hop analysis with 3-band filter bank, spectral flux onset detection, and tempo-locked beat phase. Motion phases integrate incrementally with smoothed drive (no fast-forward jump on music start/stop), and glow pulses are strictly beat-locked and luminance-capped.
 - **6 original neon palettes** — `Neon`, `Synthwave`, `Ice`, `Infrared`, `Acid`, and `Gerber`.
-- **7 CAD drawing types** — powered by `src/cad/` with bundled samples (`samples/SAMPLES.md`) and drag-and-drop / file import:
-  - **PCB board** (Gerber RS-274X + Excellon drill: Cynthion, Glasgow revC3, Jetson Baseboard, Arduino Uno)
-  - **PCB schematic** (KiCad `.kicad_sch`)
-  - **Chip layout** (GDSII `.gds`)
-  - **Mechanical** (ASCII `.dxf`)
-  - **Floor plan** (ASCII `.dxf`)
-  - **Topo map** (GeoJSON contours `.geojson`)
-  - **Data CSV** (`.csv` / `.tsv` contour + scope-trace plate)
-- **Liquid-glass dock UI** — three floating liquid-glass pills at bottom center (**Sound**: Off / Mic / Tab, **CAD type**, **Theme**) plus a floating **Fullscreen** button. Auto-hides when idle and glides back on mouse move.
-- **AudioWorklet audio-clock sync** — 128-sample hop analysis on the audio thread with 3-band filter bank, 256-point FFT spectral flux, adaptive median onset detection, and tempo-locked beat phase prediction.
-- **Dev tuning panel (`P` or `?dev=1`)** — every knob grouped and labelled with live updates, live audio band meters, **named presets** (save, load, rename, delete in `localStorage`), and **JSON export/import** (copy to clipboard, download `.json`, paste or load `.json`).
+- **Liquid-glass dock UI & credit line** — floating **Sound**, **CAD type**, **Theme** pills plus **Fullscreen**, and an unobtrusive bottom-left credit line naming the active dataset and licence.
+- **Dev tuning panel (`P` or `?dev=1`)** — adds the **Fly-Through (3D)** knob group (`flySpeed`, `flySpacing`, `flyDensity`, `flyLineWidth`, `flyGlow`, `flyFog`, `flySway`, `flyRoll`, `flyFov`, `flyBeatWave`, `flyVias`) while keeping v2 preset JSON export/import and `localStorage` presets fully backward compatible.
 
 ## Controls
 
-- **Dock (bottom center)**: Sound (`Off` / `Mic` / `Tab`), CAD type (7 bundled types + `Import file…`), Theme (6 palettes), Fullscreen. Auto-hides after 2.6 s idle; returns on mouse move.
+- **Dock (bottom center)**: Sound (`Off` / `Mic` / `Tab`), CAD type (3 infinite 3D worlds + 7 classic 2D types + `Import file…`), Theme (6 palettes), Fullscreen. Auto-hides after 2.6 s idle; returns on mouse move.
 - **Drag & drop**: Drop a Gerber `.zip`, loose Gerbers, a folder, `.kicad_sch`, `.gds`, `.dxf`, `.geojson`, or `.csv` anywhere on the page.
-- **Keyboard**: `F` fullscreen · `H` hide UI · `P` dev tuning panel (`Esc` closes) · `O` import drawing · `M` mic · `T` tab audio · `I` sound off · `N` / `Shift+B` next / previous sample · `G` glitch flash.
+- **Keyboard**: `F` fullscreen · `H` hide UI · `P` dev tuning panel (`Esc` closes) · `O` import drawing · `M` mic · `T` tab audio · `I` sound off · `N` / `Shift+B` next / previous sample (e.g. ATLAS ↔ CMS ↔ Chained) · `G` glitch flash.
 
 ## Dev Panel, Presets & Config
 
 Press `P` or open with `?dev=1`.
 
 - Double-click any slider to reset it to default, or click `↺` on a group header to reset that group.
-- Save, load, rename, and delete named presets in `localStorage` (`psycad.v2.presets`).
-- Click **Copy JSON** or **Download** to share tuning settings, or paste/load JSON via **Import / Paste**.
+- Save, load, rename, and delete named presets in `localStorage` (`psycad.v3.presets`, automatically migrating existing `psycad.v2.presets`).
+- Click **Copy JSON** or **Download** to share tuning settings, or paste/load v2 or v3 JSON via **Import / Paste**.
 - To bake a preset in as the permanent default, paste the copied JSON into `<script type="application/json" id="pcbviz-config">` in `src/template.html` (or `index.html`).
-- Precedence: defaults < `#pcbviz-config` < saved `localStorage` settings < URL params (`?palette=ice&cad=chip&zoom=2.0&stackTilt=0.5&dev=1&reset=1`).
+- Precedence: defaults < `#pcbviz-config` < saved `localStorage` settings < URL params (`?palette=ice&cad=cern&flySpeed=0.9&flyFog=1.1&dev=1&reset=1`).
 
-## Build & Verify
+## Build & Offline Asset Baking
 
 ```bash
 cd tools && npm ci && cd ..
 node src/build.mjs
 ```
 
-See `samples/SAMPLES.md` and `gerbers/README.md` for bundled drawing credits and licences.
+To regenerate the pre-baked lazy binary assets in `data/`:
+
+```bash
+# 1. CERN WREN-V 12-layer PCB (~70 MB .kicad_pcb -> 412 KB data/wren-v.bin)
+node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb data/wren-v.bin
+
+# 2. CERN ROOT detector geometries (atlas.root / cms.root -> 101 KB / 75 KB)
+node tools/bake-cern.mjs /path/to/atlas.root data/cern-atlas.bin --name ATLAS --max-segs 125000
+node tools/bake-cern.mjs /path/to/cms.root data/cern-cms.bin --name CMS --max-segs 100000
+```
+
+See `samples/SAMPLES.md` and `gerbers/README.md` for full dataset provenance, credits, and licence notes.

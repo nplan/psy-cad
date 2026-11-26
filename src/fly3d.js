@@ -1,0 +1,735 @@
+// =====================================================================================
+//  FLY3D — Shared WebGL2 3D fly-through math, decompression, and instanced shaders
+//  (thick near-clipped 3D lines, instanced rigid-body wireframes, SDF pads/quads, SDF glyphs)
+// =====================================================================================
+import {inflateSync} from 'fflate'
+
+/** Inflate a 'PSYZ' binary container produced by tools/bake-*.mjs */
+export function unpackPsyz(arrayBuffer) {
+  const u8 = new Uint8Array(arrayBuffer)
+  if (u8.length < 12 || u8[0] !== 80 || u8[1] !== 83 || u8[2] !== 89 || u8[3] !== 90) {
+    throw new Error('Invalid PSYZ binary header')
+  }
+  const dv = new DataView(arrayBuffer)
+  const rawLen = dv.getUint32(4, true)
+  const out = inflateSync(u8.subarray(12), new Uint8Array(rawLen))
+  return out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength)
+}
+
+/** Lazy-fetch and unpack a binary world asset from ./data/ */
+const assetCache = new Map()
+export async function fetchPsyz(url) {
+  if (assetCache.has(url)) return assetCache.get(url)
+  const p = (async () => {
+    const resp = await fetch(url)
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${url}`)
+    const buf = await resp.arrayBuffer()
+    return unpackPsyz(buf)
+  })()
+  assetCache.set(url, p)
+  try {
+    return await p
+  } catch (e) {
+    assetCache.delete(url)
+    throw e
+  }
+}
+
+// ---- Column-major 4x4 matrix math for WebGL2 ----
+export function mat4Perspective(fovRad, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovRad * 0.5)
+  const nf = 1.0 / (near - far)
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, 2 * far * near * nf, 0,
+  ])
+}
+
+export function mat4LookAt(eye, target, up) {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2]
+  let zl = Math.hypot(zx, zy, zz) || 1
+  zx /= zl; zy /= zl; zz /= zl
+
+  let xx = up[1] * zz - up[2] * zy
+  let xy = up[2] * zx - up[0] * zz
+  let xz = up[0] * zy - up[1] * zx
+  let xl = Math.hypot(xx, xy, xz) || 1
+  xx /= xl; xy /= xl; xz /= xl
+
+  const yx = zy * xz - zz * xy
+  const yy = zz * xx - zx * xz
+  const yz = zx * xy - zy * xx
+
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+    1,
+  ])
+}
+
+/** Build a 2D-plane-in-3D model matrix: flipX/Y, rotateZ, translate (tx, ty, tz), scale (sx, sy, sz) */
+export function mat4Plane(tx, ty, tz, rotZ = 0, sx = 1, sy = 1, sz = 1) {
+  const c = Math.cos(rotZ), s = Math.sin(rotZ)
+  return new Float32Array([
+    c * sx, s * sx, 0, 0,
+    -s * sy, c * sy, 0, 0,
+    0, 0, sz, 0,
+    tx, ty, tz, 1,
+  ])
+}
+
+// =====================================================================================
+//  SHARED 3D SHADERS (all beat-locked, capped luminance, smooth near & far depth fade)
+// =====================================================================================
+
+const LINE_HELPERS = `
+#define TAU 6.28318530718
+float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
+
+// Palette role selector (0..7) mapped cleanly to the 6 original Psy-CAD palettes
+vec3 roleColor(float role, float huePhase, vec3 cA, vec3 cB, vec3 cC, vec3 cD, vec3 cE, vec3 cF) {
+  float h = 0.5 + 0.5 * sin(huePhase);
+  if (role < 0.5) return mix(cA, cB, h);         // 0: primary top copper / beam core
+  if (role < 1.5) return mix(cC, cD, 1.0 - h);   // 1: bottom copper / toroid magnet
+  if (role < 2.5) return mix(cE, cF, h);         // 2: inner copper / muon spectrometer
+  if (role < 3.5) return cB;                      // 3: accent / pad
+  if (role < 4.5) return cF;                      // 4: via / forward
+  return mix(cD, cE, 0.5);                        // 5: silk / grid / frame
+}
+
+// Calm, beat-locked, strictly capped pulse response (no washed-out strobing)
+float beatAccent(float seed, float worldZ, float beatPhase, float beatTotal, float beatN, float drive, float kick, float waveAmt) {
+  float gate = smoothstep(0.06, 0.45, drive);
+  // Traveling smooth beat-synced wave along the flight axis
+  float wave = 0.5 + 0.5 * cos(worldZ * 1.15 - beatTotal * TAU * 0.5 + seed * 1.4);
+  float waveBoost = pow(wave, 3.0) * (0.16 + 0.44 * gate) * waveAmt;
+  // Selective net/sector beat flash (changes cleanly once per beat, decays smoothly)
+  float pick = step(0.86, h11(floor(seed * 997.0) * 0.017 + floor(beatN) * 1.37));
+  float flash = pick * exp(-beatPhase * 4.2) * gate * (0.55 + 0.35 * kick) * waveAmt;
+  // Soft cap so combined boost never washes out the scene
+  return min(1.25, waveBoost + flash);
+}
+`
+
+// 1. Instanced thick 3D line segments (PCB tracks, pours, vias, silk; Tables grid)
+export const VS_LINE3D = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aCorner;  // x in [0,1] along seg, y in [-1,1] across width
+layout(location = 1) in vec3 aP0;
+layout(location = 2) in vec3 aP1;
+layout(location = 3) in vec2 aSize;    // x = world width, y = base brightness
+layout(location = 4) in vec2 aMeta;    // x = color role (0..5), y = net/element seed (0..1)
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec2 uRes;
+uniform float uLineWidth;
+uniform float uGlow;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform float uNearFade0;
+uniform float uNearFade1;
+uniform float uHue;
+uniform float uBeatPhase;
+uniform float uBeatTotal;
+uniform float uBeatN;
+uniform float uDrive;
+uniform float uKick;
+uniform float uBeatWave;
+uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
+
+out vec3 vColor;
+out float vCross;
+out float vAlong;
+out float vGlowMix;
+out float vAlpha;
+
+${LINE_HELPERS}
+
+void main() {
+  vec4 wp0 = uModel * vec4(aP0, 1.0);
+  vec4 wp1 = uModel * vec4(aP1, 1.0);
+  vec3 v0 = (uView * wp0).xyz;
+  vec3 v1 = (uView * wp1).xyz;
+
+  // Clip segment against near plane (forward depth d = -v.z)
+  const float NEAR_CLIP = 0.06;
+  float d0 = -v0.z;
+  float d1 = -v1.z;
+  if (d0 < NEAR_CLIP && d1 < NEAR_CLIP) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+  if (d0 < NEAR_CLIP) {
+    float t = (NEAR_CLIP - d0) / max(1e-5, d1 - d0);
+    v0 = mix(v0, v1, t);
+    wp0 = mix(wp0, wp1, t);
+    d0 = NEAR_CLIP;
+  } else if (d1 < NEAR_CLIP) {
+    float t = (NEAR_CLIP - d1) / max(1e-5, d0 - d1);
+    v1 = mix(v1, v0, t);
+    wp1 = mix(wp1, wp0, t);
+    d1 = NEAR_CLIP;
+  }
+
+  vec4 c0 = uProj * vec4(v0, 1.0);
+  vec4 c1 = uProj * vec4(v1, 1.0);
+  vec2 ndc0 = c0.xy / c0.w;
+  vec2 ndc1 = c1.xy / c1.w;
+
+  vec2 s0 = ndc0 * uRes * 0.5;
+  vec2 s1 = ndc1 * uRes * 0.5;
+  vec2 diff = s1 - s0;
+  float segPx = length(diff);
+  vec2 dir = segPx > 1e-4 ? diff / segPx : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  float depth = mix(d0, d1, aCorner.x);
+  vec3 wpos = mix(wp0.xyz, wp1.xyz, aCorner.x);
+
+  // Perspective-scaled razor-sharp pixel width with tight halo (high contrast + fast fill rate)
+  float projPx = (aSize.x * uProj[1][1] * uRes.y * 0.5) / max(0.18, depth);
+  float corePx = clamp(max(0.65, projPx) * uLineWidth, 0.55, 4.5);
+  float haloPx = corePx * (1.1 + uGlow * 0.55) + 0.65;
+
+  // Slightly extend endpoints by 0.4px for clean joins
+  vec2 endExt = dir * (aCorner.x * 2.0 - 1.0) * min(corePx * 0.35, 1.0);
+  vec2 screenPos = mix(s0, s1, aCorner.x) + perp * (aCorner.y * haloPx) + endExt;
+
+  vec4 clip = mix(c0, c1, aCorner.x);
+  gl_Position = vec4((screenPos / (uRes * 0.5)) * clip.w, clip.z, clip.w);
+
+  // Smooth exponential depth fog + soft near-lens dissolve
+  float fogT = clamp((depth - uFogStart) / max(0.2, uFogEnd - uFogStart), 0.0, 1.0);
+  float fog = (1.0 - fogT) * (1.0 - fogT) * exp(-fogT * 1.85);
+  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
+
+  float hueP = uHue + wpos.x * 0.7 + wpos.y * 0.9 + wpos.z * 0.28 + aMeta.y * 1.3;
+  vec3 baseCol = roleColor(aMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
+  float accent = beatAccent(aMeta.y, wpos.z, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+
+  vColor = baseCol * (0.78 + accent * 0.85);
+  vCross = aCorner.y * (haloPx / max(0.5, corePx));
+  vAlong = aCorner.x;
+  vGlowMix = uGlow;
+  vAlpha = aSize.y * fog * nearFade * clamp(corePx / 1.15, 0.35, 1.0);
+}
+`
+
+export const FS_LINE3D = `#version 300 es
+precision highp float;
+in vec3 vColor;
+in float vCross;
+in float vAlong;
+in float vGlowMix;
+in float vAlpha;
+out vec4 o;
+
+void main() {
+  float d = abs(vCross);
+  // Crisp bright laser core + controlled neon glow skirt
+  float core = smoothstep(1.05, 0.22, d);
+  float halo = exp(-d * d * 1.45) * (0.16 + 0.22 * vGlowMix);
+  float a = (core * 0.85 + halo) * vAlpha;
+  if (a < 0.004) discard;
+  vec3 col = vColor * (0.68 + 0.48 * core);
+  o = vec4(col * a, a);
+}
+`
+
+// 2. Instanced 3D Rigid-Body Wireframes (CERN ATLAS / CMS detector volumes)
+export const VS_INST_WIRE = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aP0;      // per-vertex template segment start (cm)
+layout(location = 1) in vec3 aP1;      // per-vertex template segment end (cm)
+layout(location = 2) in vec2 aCorner;  // quad corner
+layout(location = 3) in vec3 iPos;     // per-instance position (cm)
+layout(location = 4) in vec4 iQuat;    // per-instance normalized quaternion
+layout(location = 5) in vec2 iMeta;    // x = flags (subsys 0..5 | bit7 flip), y = accent 0..1
+
+uniform mat4 uModule;  // detector module placement along beamline (cm -> world + twist + zShift)
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform vec2 uRes;
+uniform float uLineWidth;
+uniform float uGlow;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform float uNearFade0;
+uniform float uNearFade1;
+uniform float uHue;
+uniform float uBeatPhase;
+uniform float uBeatTotal;
+uniform float uBeatN;
+uniform float uDrive;
+uniform float uKick;
+uniform float uBeatWave;
+uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
+
+out vec3 vColor;
+out float vCross;
+out float vAlong;
+out float vGlowMix;
+out float vAlpha;
+
+${LINE_HELPERS}
+
+vec3 qrot(vec4 q, vec3 v) {
+  vec3 t = 2.0 * cross(q.xyz, v);
+  return v + q.w * t + cross(q.xyz, t);
+}
+
+void main() {
+  float fl = iMeta.x;
+  float flip = fl >= 127.5 ? -1.0 : 1.0;
+  float subsys = fl >= 127.5 ? (fl - 128.0) : fl;
+
+  vec3 lp0 = vec3(aP0.x * flip, aP0.y, aP0.z);
+  vec3 lp1 = vec3(aP1.x * flip, aP1.y, aP1.z);
+  vec3 dp0 = qrot(iQuat, lp0) + iPos;
+  vec3 dp1 = qrot(iQuat, lp1) + iPos;
+
+  vec4 wp0 = uModule * vec4(dp0, 1.0);
+  vec4 wp1 = uModule * vec4(dp1, 1.0);
+  vec3 v0 = (uView * wp0).xyz;
+  vec3 v1 = (uView * wp1).xyz;
+
+  const float NEAR_CLIP = 0.08;
+  float d0 = -v0.z;
+  float d1 = -v1.z;
+  if (d0 < NEAR_CLIP && d1 < NEAR_CLIP) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+  if (d0 < NEAR_CLIP) {
+    float t = (NEAR_CLIP - d0) / max(1e-5, d1 - d0);
+    v0 = mix(v0, v1, t);
+    wp0 = mix(wp0, wp1, t);
+    d0 = NEAR_CLIP;
+  } else if (d1 < NEAR_CLIP) {
+    float t = (NEAR_CLIP - d1) / max(1e-5, d0 - d1);
+    v1 = mix(v1, v0, t);
+    wp1 = mix(wp1, wp0, t);
+    d1 = NEAR_CLIP;
+  }
+
+  vec4 c0 = uProj * vec4(v0, 1.0);
+  vec4 c1 = uProj * vec4(v1, 1.0);
+  vec2 s0 = (c0.xy / c0.w) * uRes * 0.5;
+  vec2 s1 = (c1.xy / c1.w) * uRes * 0.5;
+  vec2 diff = s1 - s0;
+  float segPx = length(diff);
+  vec2 dir = segPx > 1e-4 ? diff / segPx : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  float depth = mix(d0, d1, aCorner.x);
+  vec3 wpos = mix(wp0.xyz, wp1.xyz, aCorner.x);
+
+  // Razor-sharp architectural wireframe lines for CERN detector (high contrast, zero whiteout)
+  float subW = subsys < 0.5 ? 1.25 : (subsys < 2.5 ? 0.72 : (subsys < 3.5 ? 1.15 : 0.82));
+  float corePx = clamp((0.68 + 0.95 / max(0.8, depth)) * subW * uLineWidth, 0.55, 2.8);
+  float haloPx = corePx * (1.08 + uGlow * 0.42) + 0.55;
+
+  vec2 screenPos = mix(s0, s1, aCorner.x) + perp * (aCorner.y * haloPx);
+  vec4 clip = mix(c0, c1, aCorner.x);
+  gl_Position = vec4((screenPos / (uRes * 0.5)) * clip.w, clip.z, clip.w);
+
+  float fogT = clamp((depth - uFogStart) / max(0.5, uFogEnd - uFogStart), 0.0, 1.0);
+  float fog = (1.0 - fogT) * (1.0 - fogT) * exp(-fogT * 2.1);
+  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
+
+  // Map subsystem 0..5 cleanly to palette roles
+  float role = subsys < 0.5 ? 3.0 : (subsys < 1.5 ? 0.0 : (subsys < 2.5 ? 2.0 : (subsys < 3.5 ? 1.0 : (subsys < 4.5 ? 4.0 : 5.0))));
+  float hueP = uHue + atan(wpos.y, wpos.x) * 0.5 + wpos.z * 0.14 + subsys * 0.85;
+  vec3 baseCol = roleColor(role, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
+
+  // Calm beat-locked collision wavefront sweeping down the beamline
+  float accent = beatAccent(iMeta.y, wpos.z * 0.55, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+  // Restrained per-edge opacity so dense overlapping calorimeter & muon layers read like laser CAD blueprints
+  float subAlpha = subsys < 0.5 ? 0.42 : (subsys < 1.5 ? 0.16 : (subsys < 2.5 ? 0.085 : (subsys < 3.5 ? 0.22 : (subsys < 4.5 ? 0.12 : 0.10))));
+
+  vColor = baseCol * (0.76 + accent * 0.85);
+  vCross = aCorner.y * (haloPx / max(0.5, corePx));
+  vAlong = aCorner.x;
+  vGlowMix = uGlow;
+  vAlpha = subAlpha * fog * nearFade;
+}
+`
+
+// 3. Instanced 3D Oriented Quads (PCB Pads, Via Annular Rings, Spreadsheet Cell Highlights)
+export const VS_QUAD3D = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aUnit;    // [-1, 1] x [-1, 1]
+layout(location = 1) in vec3 iPos;     // center x, y, z
+layout(location = 2) in vec3 iSizeAng; // hx, hy, angleRad
+layout(location = 3) in vec4 iMeta;    // x=shape (0=rect,1=circle,2=ring,3=softCell), y=role, z=seed, w=alpha
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uGlow;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform float uNearFade0;
+uniform float uNearFade1;
+uniform float uHue;
+uniform float uBeatPhase;
+uniform float uBeatTotal;
+uniform float uBeatN;
+uniform float uDrive;
+uniform float uKick;
+uniform float uBeatWave;
+uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
+
+out vec2 vUV;
+out float vShape;
+out vec3 vColor;
+out float vAlpha;
+out float vGlow;
+
+${LINE_HELPERS}
+
+void main() {
+  float c = cos(iSizeAng.z), s = sin(iSizeAng.z);
+  vec2 loc = aUnit * iSizeAng.xy * 1.15;
+  vec2 rot = vec2(loc.x * c - loc.y * s, loc.x * s + loc.y * c);
+  vec4 wp = uModel * vec4(iPos.xy + rot, iPos.z, 1.0);
+  vec3 vp = (uView * wp).xyz;
+  float depth = -vp.z;
+  if (depth < 0.05) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+  gl_Position = uProj * vec4(vp, 1.0);
+
+  float fogT = clamp((depth - uFogStart) / max(0.2, uFogEnd - uFogStart), 0.0, 1.0);
+  float fog = (1.0 - fogT * fogT) * exp(-fogT * 1.45);
+  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
+
+  float hueP = uHue + wp.x * 0.7 + wp.y * 0.9 + wp.z * 0.25 + iMeta.z * 1.2;
+  vec3 baseCol = roleColor(iMeta.y, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
+  float accent = beatAccent(iMeta.z, wp.z, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+
+  vUV = aUnit * 1.15;
+  vShape = iMeta.x;
+  vColor = baseCol * (0.78 + accent * 0.9);
+  vAlpha = iMeta.w * fog * nearFade;
+  vGlow = uGlow;
+}
+`
+
+export const FS_QUAD3D = `#version 300 es
+precision highp float;
+in vec2 vUV;
+in float vShape;
+in vec3 vColor;
+in float vAlpha;
+in float vGlow;
+out vec4 o;
+
+void main() {
+  float a = 0.0;
+  if (vShape < 0.5) {
+    // Rounded SMD pad (hollow glowing rim + soft core)
+    vec2 q = abs(vUV) - vec2(0.82);
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.14;
+    float fill = smoothstep(0.08, -0.06, d) * 0.55;
+    float rim = exp(-d * d * 28.0) * (0.65 + 0.35 * vGlow);
+    a = fill + rim;
+  } else if (vShape < 1.5) {
+    // Circular pad
+    float r = length(vUV);
+    float fill = smoothstep(1.02, 0.78, r) * 0.6;
+    float rim = exp(-pow(r - 0.82, 2.0) * 32.0) * (0.7 + 0.3 * vGlow);
+    a = fill + rim;
+  } else if (vShape < 2.5) {
+    // Annular via ring (bright copper ring with dark drill center)
+    float r = length(vUV);
+    float ring = smoothstep(1.04, 0.86, r) * smoothstep(0.32, 0.50, r);
+    float halo = exp(-pow(r - 0.72, 2.0) * 18.0) * 0.45 * (0.5 + vGlow);
+    a = ring * 0.92 + halo;
+  } else {
+    // Soft translucent spreadsheet cell / header highlight
+    vec2 e = smoothstep(1.0, 0.86, abs(vUV));
+    a = e.x * e.y;
+  }
+  a *= vAlpha;
+  if (a < 0.003) discard;
+  o = vec4(vColor * a, a);
+}
+`
+
+// 4. Instanced 3D SDF Glyphs (Tables world: razor-sharp digits, headers, formulas)
+export const VS_GLYPH3D = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aUnit;     // [0, 1] x [0, 1]
+layout(location = 1) in vec4 iRect;     // x, y, w, h in sheet space
+layout(location = 2) in vec4 iGlyph;    // u0, v0, du, dv in SDF atlas
+layout(location = 3) in vec4 iMeta;     // x=role, y=rowSeed, z=colSeed, w=alpha
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uGlow;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform float uNearFade0;
+uniform float uNearFade1;
+uniform float uHue;
+uniform float uBeatPhase;
+uniform float uBeatTotal;
+uniform float uBeatN;
+uniform float uDrive;
+uniform float uKick;
+uniform float uBeatWave;
+uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
+
+out vec2 vTex;
+out vec3 vColor;
+out float vAlpha;
+out float vGlow;
+
+${LINE_HELPERS}
+
+void main() {
+  vec2 pos = iRect.xy + aUnit * iRect.zw;
+  vec4 wp = uModel * vec4(pos, 0.0, 1.0);
+  vec3 vp = (uView * wp).xyz;
+  float depth = -vp.z;
+  if (depth < 0.05) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+  gl_Position = uProj * vec4(vp, 1.0);
+
+  float fogT = clamp((depth - uFogStart) / max(0.3, uFogEnd - uFogStart), 0.0, 1.0);
+  float fog = (1.0 - fogT * fogT) * exp(-fogT * 1.4);
+  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
+
+  float hueP = uHue + wp.x * 0.45 + wp.y * 0.55 + wp.z * 0.22 + iMeta.z * 1.5;
+  vec3 baseCol = roleColor(iMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
+
+  // Beat-locked active row / column sweep across spreadsheet cells
+  float rowAct = step(0.84, h11(floor(iMeta.y * 64.0) * 0.13 + floor(uBeatN) * 1.17));
+  float colAct = step(0.86, h11(floor(iMeta.z * 32.0) * 0.19 + floor(uBeatN * 0.5) * 1.73));
+  float gate = smoothstep(0.06, 0.45, uDrive);
+  float beatPulse = max(rowAct, colAct * 0.7) * exp(-uBeatPhase * 3.8) * gate * (0.65 + 0.35 * uKick) * uBeatWave;
+  float wave = pow(0.5 + 0.5 * cos(wp.z * 0.85 - uBeatTotal * TAU * 0.5), 3.0) * 0.35 * uBeatWave;
+  float boost = min(1.15, beatPulse + wave);
+
+  vTex = iGlyph.xy + vec2(aUnit.x, 1.0 - aUnit.y) * iGlyph.zw;
+  vColor = baseCol * (0.88 + boost * 0.92);
+  vAlpha = iMeta.w * fog * nearFade;
+  vGlow = uGlow;
+}
+`
+
+export const FS_GLYPH3D = `#version 300 es
+precision highp float;
+uniform sampler2D uAtlas;
+in vec2 vTex;
+in vec3 vColor;
+in float vAlpha;
+in float vGlow;
+out vec4 o;
+
+void main() {
+  float sd = texture(uAtlas, vTex).r;
+  // Screen-space derivative anti-aliasing for razor-sharp SDF digits at any distance
+  float w = max(0.03, fwidth(sd) * 0.9);
+  float fill = smoothstep(0.5 - w, 0.5 + w, sd);
+  float halo = smoothstep(0.22, 0.52, sd) * (0.22 + 0.26 * vGlow);
+  float a = (fill * 0.95 + halo) * vAlpha;
+  if (a < 0.004) discard;
+  vec3 col = vColor * (0.78 + 0.45 * fill);
+  o = vec4(col * a, a);
+}
+`
+
+// =====================================================================================
+//  Fly3DContext — compiles & manages the 4 shared 3D programs + unit quad VBOs
+// =====================================================================================
+export class Fly3DContext {
+  constructor(gl) {
+    this.gl = gl
+    this.progLine = this.compile(VS_LINE3D, FS_LINE3D)
+    this.progInstWire = this.compile(VS_INST_WIRE, FS_LINE3D)
+    this.progQuad = this.compile(VS_QUAD3D, FS_QUAD3D)
+    this.progGlyph = this.compile(VS_GLYPH3D, FS_GLYPH3D)
+
+    // Unit quad for line segments: x in [0,1], y in [-1,1]
+    this.lineQuadVbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineQuadVbo)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0, -1,  1, -1,  1,  1,
+      0, -1,  1,  1,  0,  1,
+    ]), gl.STATIC_DRAW)
+
+    // Unit quad [-1,1]x[-1,1] for pads/rings/cells
+    this.centerQuadVbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.centerQuadVbo)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1, -1,  1, -1,  1,  1,
+      -1, -1,  1,  1, -1,  1,
+    ]), gl.STATIC_DRAW)
+
+    // Unit quad [0,1]x[0,1] for glyphs
+    this.unitQuadVbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadVbo)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0, 0,  1, 0,  1, 1,
+      0, 0,  1, 1,  0, 1,
+    ]), gl.STATIC_DRAW)
+  }
+
+  compile(vsSrc, fsSrc) {
+    const gl = this.gl
+    const mk = (type, src) => {
+      const s = gl.createShader(type)
+      gl.shaderSource(s, src)
+      gl.compileShader(s)
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(s))
+      }
+      return s
+    }
+    const p = gl.createProgram()
+    gl.attachShader(p, mk(gl.VERTEX_SHADER, vsSrc))
+    gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fsSrc))
+    gl.linkProgram(p)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p))
+    }
+    const u = {}
+    const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS)
+    for (let i = 0; i < n; i++) {
+      const a = gl.getActiveUniform(p, i)
+      u[a.name] = gl.getUniformLocation(p, a.name)
+    }
+    return {p, u}
+  }
+
+  /** Set the shared per-frame uniforms on a 3D program */
+  bindCommon(prog, frame) {
+    const gl = this.gl, u = prog.u
+    gl.useProgram(prog.p)
+    if (u.uView) gl.uniformMatrix4fv(u.uView, false, frame.view)
+    if (u.uProj) gl.uniformMatrix4fv(u.uProj, false, frame.proj)
+    if (u.uRes) gl.uniform2f(u.uRes, frame.w, frame.h)
+    if (u.uLineWidth) gl.uniform1f(u.uLineWidth, frame.lineWidth)
+    if (u.uGlow) gl.uniform1f(u.uGlow, frame.glow)
+    if (u.uFogStart) gl.uniform1f(u.uFogStart, frame.fogStart)
+    if (u.uFogEnd) gl.uniform1f(u.uFogEnd, frame.fogEnd)
+    if (u.uNearFade0) gl.uniform1f(u.uNearFade0, frame.nearFade0)
+    if (u.uNearFade1) gl.uniform1f(u.uNearFade1, frame.nearFade1)
+    if (u.uHue) gl.uniform1f(u.uHue, frame.hue)
+    if (u.uBeatPhase) gl.uniform1f(u.uBeatPhase, frame.beatPhase)
+    if (u.uBeatTotal) gl.uniform1f(u.uBeatTotal, frame.beatTotal)
+    if (u.uBeatN) gl.uniform1f(u.uBeatN, frame.beatN)
+    if (u.uDrive) gl.uniform1f(u.uDrive, frame.drive)
+    if (u.uKick) gl.uniform1f(u.uKick, frame.kick)
+    if (u.uBeatWave) gl.uniform1f(u.uBeatWave, frame.beatWave)
+    const c = frame.colors
+    if (u.uC0) gl.uniform3fv(u.uC0, c[0])
+    if (u.uC1) gl.uniform3fv(u.uC1, c[1])
+    if (u.uC2) gl.uniform3fv(u.uC2, c[2])
+    if (u.uC3) gl.uniform3fv(u.uC3, c[3])
+    if (u.uC4) gl.uniform3fv(u.uC4, c[4])
+    if (u.uC5) gl.uniform3fv(u.uC5, c[5])
+  }
+
+  /** Create a VAO for a static buffer of instanced 3D line segments (stride = 10 floats) */
+  createLineVAO(floatData) {
+    const gl = this.gl
+    const vao = gl.createVertexArray()
+    gl.bindVertexArray(vao)
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.lineQuadVbo)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.vertexAttribDivisor(0, 0)
+
+    const vbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.STATIC_DRAW)
+    const stride = 10 * 4
+    // aP0 (loc 1): 3 floats @ 0
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(1, 1)
+    // aP1 (loc 2): 3 floats @ 12
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 12); gl.vertexAttribDivisor(2, 1)
+    // aSize (loc 3): 2 floats @ 24
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 24); gl.vertexAttribDivisor(3, 1)
+    // aMeta (loc 4): 2 floats @ 32
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, stride, 32); gl.vertexAttribDivisor(4, 1)
+
+    gl.bindVertexArray(null)
+    return {vao, vbo, count: (floatData.length / 10) | 0}
+  }
+
+  /** Create a VAO for instanced 3D oriented quads (stride = 10 floats) */
+  createQuadVAO(floatData) {
+    const gl = this.gl
+    const vao = gl.createVertexArray()
+    gl.bindVertexArray(vao)
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.centerQuadVbo)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.vertexAttribDivisor(0, 0)
+
+    const vbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.STATIC_DRAW)
+    const stride = 10 * 4
+    // iPos (loc 1): 3 floats @ 0
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(1, 1)
+    // iSizeAng (loc 2): 3 floats @ 12
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 12); gl.vertexAttribDivisor(2, 1)
+    // iMeta (loc 3): 4 floats @ 24
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 24); gl.vertexAttribDivisor(3, 1)
+
+    gl.bindVertexArray(null)
+    return {vao, vbo, count: (floatData.length / 10) | 0}
+  }
+
+  /** Create a VAO for instanced 3D SDF glyphs (stride = 12 floats) */
+  createGlyphVAO(floatData) {
+    const gl = this.gl
+    const vao = gl.createVertexArray()
+    gl.bindVertexArray(vao)
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadVbo)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+    gl.vertexAttribDivisor(0, 0)
+
+    const vbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.STATIC_DRAW)
+    const stride = 12 * 4
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(1, 1)
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16); gl.vertexAttribDivisor(2, 1)
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32); gl.vertexAttribDivisor(3, 1)
+
+    gl.bindVertexArray(null)
+    return {vao, vbo, count: (floatData.length / 12) | 0}
+  }
+
+  destroyVAO(obj) {
+    if (!obj) return
+    const gl = this.gl
+    if (obj.vao) gl.deleteVertexArray(obj.vao)
+    if (obj.vbo) gl.deleteBuffer(obj.vbo)
+  }
+}

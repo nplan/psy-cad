@@ -4,7 +4,7 @@
 //  localStorage), and JSON export/import (copy, download, paste, file import).
 // =====================================================================================
 import {
-  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS,
+  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS, is3DType,
   serializeConfig, sanitizeConfig, getAllPresets, getActivePresetName, setActivePresetName,
   saveNamedPreset, renameNamedPreset, deleteNamedPreset, loadUserPresets, saveUserPresets,
   parseImportedJson,
@@ -81,10 +81,10 @@ export function mountPanel({
 
     <section class="p-card">
       <h3>DRAWING &amp; THEME</h3>
-      <label class="p-field"><span>CAD type</span><select id="selCadType"></select></label>
+      <label class="p-field"><span>World / CAD</span><select id="selCadType"></select></label>
       <label class="p-field"><span>Drawing</span><select id="selSample"></select></label>
       <label class="p-field"><span>Theme</span><select id="selPalette"></select></label>
-      <label class="p-field"><span>Texture res</span><select id="selRes"><option value="2048">2048 px</option><option value="3072">3072 px</option><option value="4096">4096 px</option></select></label>
+      <label class="p-field" id="rowTexRes"><span>Texture res</span><select id="selRes"><option value="2048">2048 px</option><option value="3072">3072 px</option><option value="4096">4096 px</option></select></label>
       <div class="p-btns">
         <button id="bPanelImport">Import drawing file…</button>
       </div>
@@ -107,9 +107,9 @@ export function mountPanel({
   const $ = id => root.querySelector('#' + id)
   const knobContainer = $('pKnobGroups')
 
-  // Build grouped knob sliders
+  // Build grouped knob sliders (collapse 2D-only groups by default when in 3D fly-through)
   knobContainer.innerHTML = KNOB_GROUPS.map(g => `
-    <details class="p-group" open data-group="${g.id}">
+    <details class="p-group" ${g.only2d ? '' : 'open'} data-group="${g.id}" ${g.only2d ? 'data-only2d="1"' : ''}>
       <summary>
         <span>${g.title.toUpperCase()}</span>
         <button type="button" class="p-greset" data-reset-group="${g.id}" title="Reset ${g.title}">↺</button>
@@ -126,7 +126,11 @@ export function mountPanel({
     </details>
   `).join('')
 
-  $('selCadType').innerHTML = CAD_TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('')
+  const flyTypes = CAD_TYPES.filter(t => t.world3d)
+  const classicTypes = CAD_TYPES.filter(t => !t.world3d)
+  $('selCadType').innerHTML =
+    `<optgroup label="3D Fly-Through">${flyTypes.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</optgroup>` +
+    `<optgroup label="Classic 2D">${classicTypes.map(t => `<option value="${t.id}">${t.name}</option>`).join('')}</optgroup>`
   $('selPalette').innerHTML = PALETTE_LIST.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
   $('layerChecks').innerHTML = LAYER_KEYS.map(k => `<label class="chk"><input type="checkbox" id="l_${k}"><span>${k}</span></label>`).join('')
 
@@ -210,6 +214,12 @@ export function mountPanel({
     $('selCadType').value = cfg.cadType
     $('selPalette').value = cfg.palette
     $('selRes').value = String(cfg.textureRes)
+    const in3d = is3DType(cfg.cadType)
+    const rowRes = $('rowTexRes')
+    if (rowRes) rowRes.hidden = in3d
+    knobContainer.querySelectorAll('[data-only2d="1"]').forEach(el => { el.hidden = in3d })
+    const flyGrp = knobContainer.querySelector('[data-group="fly"]')
+    if (flyGrp) flyGrp.hidden = !in3d
     for (const k of ALL_KNOBS) {
       const el = $('r_' + k.key)
       if (el) {
