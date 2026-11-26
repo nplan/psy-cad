@@ -4,6 +4,8 @@ Psy-CAD should keep the camera on its own clock. Music should drive glow, bright
 
 The demo is a static page at `/demo/music-reactivity/`. `node demo/music-reactivity/selftest.js` checks the feature math without a browser. The page's **Self-check** button runs the same key, tempo, mood, and color checks on a rendered excerpt of the built-in loop.
 
+Cloudflare Pages for this repo publishes the `public/` directory. The project build copies the root `index.html` into `public/`, and, when a `demo/` directory is present, copies that into `public/demo/` as well. Branches without a demo keep the previous output: just `index.html`, plus anything they already keep under `public/`.
+
 ## What to ship
 
 Keep rigid motion where it is now: idle drift, idle sway, the slow orbit. Stop multiplying those integrators by loudness or by the beat. In `src/main.js`, `update()` currently folds bass into zoom, energy into pan rate and orbit rate, and the beat into focus jumps (`beatZoom`, `beatJump`) and into a zoom punch. Those couplings are the part to remove. Hue, exposure, bloom, and line intensity stay in the audio path.
