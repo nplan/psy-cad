@@ -24,9 +24,15 @@ const isPsyz = buf => {
   const u8 = new Uint8Array(buf)
   return u8.length >= 12 && u8[0] === 80 && u8[1] === 83 && u8[2] === 89 && u8[3] === 90
 }
+let dataPrefix = null
 export async function fetchPsyz(url) {
   if (assetCache.has(url)) return assetCache.get(url)
-  const candidates = url.startsWith('data/') ? [url, 'public/' + url] : [url]
+  // Published layout (Cloudflare Pages): data/ sits next to index.html. Plain repo-root
+  // static servers: the files live in public/data/. Accept 'data/x', './data/x', '/data/x'.
+  // The prefix that worked first is tried first next time, so only one probe can 404.
+  const rel = url.replace(/^\.?\/+/, '')
+  const candidates = !rel.startsWith('data/') ? [url]
+    : dataPrefix === 'public/' ? ['public/' + rel, rel] : [rel, 'public/' + rel]
   const p = (async () => {
     let lastErr = null
     for (const u of candidates) {
@@ -35,6 +41,8 @@ export async function fetchPsyz(url) {
         if (!resp.ok) { lastErr = new Error(`HTTP ${resp.status} loading ${u}`); continue }
         const buf = await resp.arrayBuffer()
         if (!isPsyz(buf)) { lastErr = new Error(`Non-PSYZ response from ${u}`); continue }
+        if (u.startsWith('data/')) dataPrefix = ''
+        else if (u.startsWith('public/data/')) dataPrefix = 'public/'
         return unpackPsyz(buf)
       } catch (e) {
         lastErr = e

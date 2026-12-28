@@ -30,7 +30,7 @@ export class PcbFlyWorld {
       id: 'pcb3d',
       name: 'CERN WREN-V (12-Layer PCB)',
       credit: 'Board: CERN WREN-V (CERN-OHL-W-2.0)',
-      dataUrl: './data/wren-v.bin',
+      dataUrl: 'data/wren-v.bin',
     }
     this.layers = []
     this.viasCols = null
