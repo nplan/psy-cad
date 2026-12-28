@@ -19,6 +19,18 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
 
+## Music and mood
+
+The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser (about 85 ms at 48 kHz) feeds `src/features.js`:
+
+- **Loudness**: an A-weighted level, normalised against the last 5 s, drives a continuous brightness envelope (attack 30 ms, release 280 ms). *Music brightness* scales it smoothly. In silence it is exactly neutral.
+- **Bands**: 8 log bands, grouped into low, mid and high, weight the line roles a little (*Band react*).
+- **Mood**: key (Krumhansl–Kessler), valence and arousal set a hue on the joyful **indigo-to-pink arc, 258°–342° in OKLCH**. Keys are laid out along the arc by the circle of fifths, minor keys sit a little cooler, and critically damped springs move the hue without overshoot. Every colour path stays on the arc: the six role colours, the trail tint, the colour fringe, and the blends between them. With no music the palette rests at a violet hue (302°) and drifts slowly.
+
+The *Mood* theme (the default) uses the engine. The other themes are fixed palettes, and their trails and fringe use the palette's own colours.
+
+To test the feature maths without a browser, run `node tools/test-features.mjs`. It uses an original synth loop from `tools/test-synth.mjs`.
+
 ## Controls
 
 - Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Tables), Theme, Fullscreen.
@@ -28,11 +40,24 @@ Flight speed, sway, roll, spacing, and field of view do not follow the music. Gl
 
 Press `P` or open `?dev=1`.
 
-- **Vis type** — the knobs for PCB, Mechanical, and Tables. The active world is expanded.
-- **Music reactivity** — gain, brightness, glow, pulse cap, onset threshold, band reacts, beat punch, colour fringe, tempo prior.
-- **General** — speed, field of view, fog, line width, sway, roll, exposure, bloom, trails.
+The top of the panel shows the source, BPM, frame rate, and a live mood readout: key, valence and arousal, the arc hue, the six current colours, and the loudness and band meters.
 
-Presets still load from v2 JSON. Retired keys are mapped when they have a home (`flySpacing`, `flyDensity`, `flyBeatWave`, old CAD type ids) and ignored otherwise.
+- **Vis type**: PCB (with layer toggles), Mechanical, and Tables. The active world is expanded.
+- **Music reactivity**
+  - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
+  - *Mood*: mood colours (how far music moves the palette), mood speed, idle drift, colour phase.
+- **General**
+  - *Flight*: speed, field of view, fog, sway, roll.
+  - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
+
+Saved settings and presets are migrated when they load (config v6):
+
+- The retired Bass, Mid and High react knobs become *Band react* (their average).
+- A changed *Intensity* is folded into exposure.
+- The old Neon default becomes Mood.
+- Keys with no new home are dropped.
+
+Presets from v2 JSON still load.
 
 ## Build
 
@@ -49,5 +74,7 @@ Regenerate binaries:
 node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb public/data/wren-v.bin
 /path/to/python tools/bake-mech.py /path/to/assembly.step public/data/mech-name.bin
 ```
+
+`tools/package.json` still lists the old `@tracespace/*` and `jsroot` packages from v2. Nothing uses them any more. They stay only so the lockfile and `npm ci` keep working.
 
 `tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. The runtime still reads the older `MCH3` files; the shipped `mech-*.bin` are `MCH3`, and the app rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.

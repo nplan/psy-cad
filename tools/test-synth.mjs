@@ -1,0 +1,86 @@
+// Original procedural test loop (from the music-reactivity research branch, no third-party
+// audio): 108 BPM, eight bars of A major then eight bars of A minor, kick + hat + melody.
+// Used by tools/test-features.mjs and the local browser checks.
+export const BPM = 108
+export const LOOP_BARS = 16
+const MAJOR_MELODY = [69, 69, 73, 76, 69, 69, 73, 76]
+const MINOR_MELODY = [69, 69, 72, 76, 69, 69, 72, 76]
+
+export const beatSec = () => 60 / BPM
+export const loopDuration = () => LOOP_BARS * 4 * beatSec()
+export const midiHz = midi => 440 * 2 ** ((midi - 69) / 12)
+
+export function eventsBetween(t0, t1) {
+  const out = []
+  const beat = beatSec(), eighth = beat / 2, bar = beat * 4, loop = loopDuration()
+  const sectionOf = t => ((((t % loop) + loop) % loop) < loop / 2 ? 'major' : 'minor')
+  for (let k = Math.ceil(t0 / beat - 1e-9); k * beat < t1 - 1e-9; k++) out.push({t: k * beat, dur: 0.14, kind: 'kick', gain: 0.42})
+  for (let h = Math.ceil(t0 / eighth - 1e-9); h * eighth < t1 - 1e-9; h++) {
+    const t = h * eighth
+    out.push({t, dur: 0.03, kind: 'hat', gain: 0.028})
+    const local = ((t % loop) + loop) % loop
+    const melody = sectionOf(t) === 'major' ? MAJOR_MELODY : MINOR_MELODY
+    out.push({t, dur: eighth * 0.92, kind: 'tone', midi: melody[Math.floor(local / eighth + 1e-6) % melody.length], gain: 0.14, harmonics: 5})
+  }
+  for (let d = Math.ceil(t0 / 0.5 - 1e-9) * 0.5; d < t1 - 1e-9; d += 0.5) out.push({t: d, dur: 0.52, kind: 'tone', midi: 45, gain: 0.09, harmonics: 2})
+  for (let b = Math.ceil(t0 / bar - 1e-9); b * bar < t1 - 1e-9; b++) {
+    const t = b * bar
+    const barIn = Math.floor((((t % loop) + loop) % loop) / bar + 1e-6) % 8
+    const chord = sectionOf(t) === 'major'
+      ? (barIn < 4 ? [57, 61, 64] : barIn < 6 ? [50, 54, 57] : [52, 56, 59])
+      : (barIn < 4 ? [57, 60, 64] : barIn < 6 ? [53, 57, 60] : [55, 59, 62])
+    for (const midi of chord) out.push({t, dur: bar * 0.96, kind: 'tone', midi, gain: 0.04, harmonics: 3})
+  }
+  return out
+}
+
+export function renderEvents(events, sr, seconds) {
+  const n = Math.floor(sr * seconds)
+  const out = new Float32Array(n)
+  for (const e of events) {
+    if (e.t >= seconds || e.t + e.dur <= 0) continue
+    const i0 = Math.floor(e.t * sr), len = Math.max(1, Math.floor(e.dur * sr))
+    if (e.kind === 'hat') {
+      let seed = (Math.floor(e.t * 1000) * 1103515245 + 12345) >>> 0
+      for (let i = 0; i < len && i0 + i < n; i++) {
+        seed = (1664525 * seed + 1013904223) >>> 0
+        out[i0 + i] += ((seed / 4294967296) * 2 - 1) * e.gain * (1 - i / len) ** 2
+      }
+    } else if (e.kind === 'kick') {
+      let ph = 0
+      for (let i = 0; i < len && i0 + i < n; i++) {
+        const u = i / len
+        ph += 2 * Math.PI * 150 * (48 / 150) ** u / sr
+        out[i0 + i] += Math.sin(ph) * e.gain * Math.exp(-u * 5.5)
+      }
+    } else {
+      const f0 = midiHz(e.midi), att = Math.floor(0.012 * sr), rel = Math.max(1, Math.floor(Math.min(0.08, e.dur * 0.45) * sr))
+      for (let h = 1; h <= (e.harmonics || 1); h++) {
+        for (let i = 0; i < len && i0 + i < n; i++) {
+          const env = i < att ? i / att : i > len - rel ? Math.max(0, (len - i) / rel) : 1
+          out[i0 + i] += Math.sin(2 * Math.PI * f0 * h * ((i0 + i) / sr)) * (e.gain / h) * env
+        }
+      }
+    }
+  }
+  let peak = 0
+  for (let i = 0; i < n; i++) { out[i] *= 0.62; peak = Math.max(peak, Math.abs(out[i])) }
+  return {samples: out, peak}
+}
+
+export function renderSection(section, sr, seconds) {
+  const offset = section === 'major' ? 0 : loopDuration() / 2
+  return renderEvents(eventsBetween(offset, offset + seconds).map(e => ({...e, t: e.t - offset})), sr, seconds)
+}
+
+/** 16-bit mono PCM WAV of the full loop (major then minor), for browser playback tests. */
+export function loopWav(sr = 48000, seconds = loopDuration()) {
+  const {samples} = renderEvents(eventsBetween(0, seconds), sr, seconds)
+  const buf = Buffer.alloc(44 + samples.length * 2)
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + samples.length * 2, 4); buf.write('WAVE', 8)
+  buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22)
+  buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34)
+  buf.write('data', 36); buf.writeUInt32LE(samples.length * 2, 40)
+  for (let i = 0; i < samples.length; i++) buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), 44 + i * 2)
+  return buf
+}

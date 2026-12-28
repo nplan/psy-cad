@@ -1,6 +1,6 @@
 // =====================================================================================
 //  FLY3D — Shared WebGL2 3D fly-through math, decompression, and instanced shaders
-//  (thick near-clipped 3D lines, instanced rigid-body wireframes, SDF pads/quads, SDF glyphs)
+//  (thick near-clipped 3D lines, SDF pads/quads, SDF glyphs, rolling SDF digits)
 // =====================================================================================
 import {inflateSync, unzlibSync} from 'fflate'
 
@@ -115,7 +115,18 @@ uniform float uPulseCap;
 // Geometry is camera-relative (camera at z = 0). Patterns that should stay glued to
 // the world (hue bands, travelling beat wave) add the camera's world z back.
 uniform float uZOrigin;
+// Per-band line weight (low, mid, high), smoothed and normalized on the CPU: about
+// ±20% around 1, exactly 1 in silence. Brightness only, never geometry.
+uniform vec3 uBands;
 float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
+float bandGain(float role) {
+  if (role < 0.5) return uBands.y;              // primary lines: mids
+  if (role < 1.5) return uBands.x;              // bottom copper / large circles: lows
+  if (role < 2.5) return uBands.z;              // inner layers / splines: highs
+  if (role < 3.5) return uBands.y;              // accents
+  if (role < 4.5) return uBands.z;              // vias / small detail: highs
+  return (uBands.x + uBands.y + uBands.z) / 3.0; // frames and grids
+}
 
 // Palette role selector (0..7) mapped cleanly to the 6 original Psy-CAD palettes
 vec3 roleColor(float role, float huePhase, vec3 cA, vec3 cB, vec3 cC, vec3 cD, vec3 cE, vec3 cF) {
@@ -245,7 +256,7 @@ void main() {
   vec3 baseCol = roleColor(aMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
   float accent = beatAccent(aMeta.y, wz, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
 
-  vColor = baseCol * (0.78 + accent * 0.85);
+  vColor = baseCol * (0.78 + accent * 0.85) * bandGain(aMeta.x);
   vCross = aCorner.y * (haloPx / max(0.5, corePx));
   vAlong = aCorner.x;
   vGlowMix = uGlow;
@@ -274,128 +285,7 @@ void main() {
 }
 `
 
-// 2. Instanced 3D Rigid-Body Wireframes (CERN ATLAS / CMS detector volumes)
-export const VS_INST_WIRE = `#version 300 es
-precision highp float;
-layout(location = 0) in vec3 aP0;      // per-vertex template segment start (cm)
-layout(location = 1) in vec3 aP1;      // per-vertex template segment end (cm)
-layout(location = 2) in vec2 aCorner;  // quad corner
-layout(location = 3) in vec3 iPos;     // per-instance position (cm)
-layout(location = 4) in vec4 iQuat;    // per-instance normalized quaternion
-layout(location = 5) in vec2 iMeta;    // x = flags (subsys 0..5 | bit7 flip), y = accent 0..1
-
-uniform mat4 uModule;  // detector module placement along beamline (cm -> world + twist + zShift)
-uniform mat4 uView;
-uniform mat4 uProj;
-uniform vec2 uRes;
-uniform float uLineWidth;
-uniform float uGlow;
-uniform float uFogStart;
-uniform float uFogEnd;
-uniform float uNearFade0;
-uniform float uNearFade1;
-uniform float uHue;
-uniform float uBeatPhase;
-uniform float uBeatTotal;
-uniform float uBeatN;
-uniform float uDrive;
-uniform float uKick;
-uniform float uBeatWave;
-uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
-
-out vec3 vColor;
-out float vCross;
-out float vAlong;
-out float vGlowMix;
-out float vAlpha;
-
-${LINE_HELPERS}
-
-vec3 qrot(vec4 q, vec3 v) {
-  vec3 t = 2.0 * cross(q.xyz, v);
-  return v + q.w * t + cross(q.xyz, t);
-}
-
-void main() {
-  float fl = iMeta.x;
-  float flip = fl >= 127.5 ? -1.0 : 1.0;
-  float subsys = fl >= 127.5 ? (fl - 128.0) : fl;
-
-  vec3 lp0 = vec3(aP0.x * flip, aP0.y, aP0.z);
-  vec3 lp1 = vec3(aP1.x * flip, aP1.y, aP1.z);
-  vec3 dp0 = qrot(iQuat, lp0) + iPos;
-  vec3 dp1 = qrot(iQuat, lp1) + iPos;
-
-  vec4 wp0 = uModule * vec4(dp0, 1.0);
-  vec4 wp1 = uModule * vec4(dp1, 1.0);
-  vec3 v0 = (uView * wp0).xyz;
-  vec3 v1 = (uView * wp1).xyz;
-
-  const float NEAR_CLIP = 0.08;
-  float d0 = -v0.z;
-  float d1 = -v1.z;
-  if (d0 < NEAR_CLIP && d1 < NEAR_CLIP) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vAlpha = 0.0;
-    return;
-  }
-  if (d0 < NEAR_CLIP) {
-    float t = (NEAR_CLIP - d0) / max(1e-5, d1 - d0);
-    v0 = mix(v0, v1, t);
-    wp0 = mix(wp0, wp1, t);
-    d0 = NEAR_CLIP;
-  } else if (d1 < NEAR_CLIP) {
-    float t = (NEAR_CLIP - d1) / max(1e-5, d0 - d1);
-    v1 = mix(v1, v0, t);
-    wp1 = mix(wp1, wp0, t);
-    d1 = NEAR_CLIP;
-  }
-
-  vec4 c0 = uProj * vec4(v0, 1.0);
-  vec4 c1 = uProj * vec4(v1, 1.0);
-  vec2 s0 = (c0.xy / c0.w) * uRes * 0.5;
-  vec2 s1 = (c1.xy / c1.w) * uRes * 0.5;
-  vec2 diff = s1 - s0;
-  float segPx = length(diff);
-  vec2 dir = segPx > 1e-4 ? diff / segPx : vec2(1.0, 0.0);
-  vec2 perp = vec2(-dir.y, dir.x);
-
-  float depth = mix(d0, d1, aCorner.x);
-  vec3 wpos = mix(wp0.xyz, wp1.xyz, aCorner.x);
-
-  // Razor-sharp architectural wireframe lines for CERN detector (high contrast, zero whiteout)
-  float subW = subsys < 0.5 ? 1.25 : (subsys < 2.5 ? 0.72 : (subsys < 3.5 ? 1.15 : 0.82));
-  float corePx = clamp((0.68 + 0.95 / max(0.8, depth)) * subW * uLineWidth, 0.55, 2.8);
-  float haloPx = corePx * (1.08 + uGlow * 0.42) + 0.55;
-
-  vec2 screenPos = mix(s0, s1, aCorner.x) + perp * (aCorner.y * haloPx);
-  vec4 clip = mix(c0, c1, aCorner.x);
-  gl_Position = vec4((screenPos / (uRes * 0.5)) * clip.w, clip.z, clip.w);
-
-  float fogT = clamp((depth - uFogStart) / max(0.5, uFogEnd - uFogStart), 0.0, 1.0);
-  float fog = (1.0 - fogT) * (1.0 - fogT) * exp(-fogT * 2.1);
-  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
-
-  // Map subsystem 0..5 cleanly to palette roles
-  float role = subsys < 0.5 ? 3.0 : (subsys < 1.5 ? 0.0 : (subsys < 2.5 ? 2.0 : (subsys < 3.5 ? 1.0 : (subsys < 4.5 ? 4.0 : 5.0))));
-  float wz = wpos.z + uZOrigin;
-  float hueP = uHue + atan(wpos.y, wpos.x) * 0.5 + wz * 0.14 + subsys * 0.85;
-  vec3 baseCol = roleColor(role, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
-
-  // Calm beat-locked collision wavefront sweeping down the beamline
-  float accent = beatAccent(iMeta.y, wz * 0.55, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
-  // Restrained per-edge opacity so dense overlapping calorimeter & muon layers read like laser CAD blueprints
-  float subAlpha = subsys < 0.5 ? 0.42 : (subsys < 1.5 ? 0.16 : (subsys < 2.5 ? 0.085 : (subsys < 3.5 ? 0.22 : (subsys < 4.5 ? 0.12 : 0.10))));
-
-  vColor = baseCol * (0.76 + accent * 0.85);
-  vCross = aCorner.y * (haloPx / max(0.5, corePx));
-  vAlong = aCorner.x;
-  vGlowMix = uGlow;
-  vAlpha = subAlpha * fog * nearFade;
-}
-`
-
-// 3. Instanced 3D Oriented Quads (PCB Pads, Via Annular Rings, Spreadsheet Cell Highlights)
+// 2. Instanced 3D Oriented Quads (PCB Pads, Via Annular Rings, Spreadsheet Cell Highlights)
 export const VS_QUAD3D = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aUnit;    // [-1, 1] x [-1, 1]
@@ -455,7 +345,7 @@ void main() {
 
   vUV = aUnit * 1.15;
   vShape = iMeta.x;
-  vColor = baseCol * (0.78 + accent * 0.9);
+  vColor = baseCol * (0.78 + accent * 0.9) * bandGain(iMeta.y);
   vAlpha = iMeta.w * fog * nearFade;
   vGlow = uGlow;
 }
@@ -584,7 +474,7 @@ void main() {
   float boost = min(uPulseCap, beatPulse + wave);
 
   vTex = iGlyph.xy + vec2(aUnit.x, 1.0 - aUnit.y) * iGlyph.zw;
-  vColor = baseCol * (0.88 + boost * 0.92);
+  vColor = baseCol * (0.88 + boost * 0.92) * bandGain(iMeta.x);
   vAlpha = iMeta.w * fog * nearFade;
   vGlow = uGlow;
 }
@@ -719,7 +609,7 @@ void main() {
   vLocal = aUnit;
   vPos = pos;
   // Rolling digits glint: the cascade reads as a bright ripple through the column.
-  vColor = baseCol * (0.9 + boost * 0.9 + rolling * 0.75);
+  vColor = baseCol * (0.9 + boost * 0.9 + rolling * 0.75) * bandGain(iMeta.x);
   vAlpha = iMeta.w * fog * nearFade * show;
   vGlow = uGlow;
 }
@@ -760,13 +650,14 @@ void main() {
 `
 
 // =====================================================================================
-//  Fly3DContext — compiles & manages the 4 shared 3D programs + unit quad VBOs
+//  Fly3DContext — compiles & manages the shared 3D programs (lines, quads, glyphs,
+//  rolling digits) + unit quad VBOs
 // =====================================================================================
+const ONE3 = [1, 1, 1]
 export class Fly3DContext {
   constructor(gl) {
     this.gl = gl
     this.progLine = this.compile(VS_LINE3D, FS_LINE3D)
-    this.progInstWire = this.compile(VS_INST_WIRE, FS_LINE3D)
     this.progQuad = this.compile(VS_QUAD3D, FS_QUAD3D)
     this.progGlyph = this.compile(VS_GLYPH3D, FS_GLYPH3D)
     this.progDigit = this.compile(VS_DIGIT3D, FS_DIGIT3D)
@@ -847,6 +738,7 @@ export class Fly3DContext {
     if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
     if (u.uZOrigin) gl.uniform1f(u.uZOrigin, frame.zOrigin || 0)
     if (u.uExplode) gl.uniform1f(u.uExplode, 0)
+    if (u.uBands) { const b = frame.bands || ONE3; gl.uniform3f(u.uBands, b[0], b[1], b[2]) }
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
     if (u.uC1) gl.uniform3fv(u.uC1, c[1])

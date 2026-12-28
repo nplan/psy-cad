@@ -31,11 +31,16 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t)
 }
 
-/** Column-major T(tx,ty,tz) · Ry(a) */
-function modelTurn(out, tx, ty, tz, a) {
-  const c = Math.cos(a), s = Math.sin(a)
+// Display size: copies are shown at most this radius (world units) so a whole copy
+// fits beside the lane at a 70° FOV instead of being cut off at the screen edge.
+const DISPLAY_RADIUS = 1.15
+const LANE_CLEAR = 0.38         // gap between the flight line and the nearest part
+
+/** Column-major T(tx,ty,tz) · Ry(a) · S(k) */
+function modelTurn(out, tx, ty, tz, a, k = 1) {
+  const c = Math.cos(a) * k, s = Math.sin(a) * k
   out[0] = c;  out[1] = 0; out[2] = -s; out[3] = 0
-  out[4] = 0;  out[5] = 1; out[6] = 0;  out[7] = 0
+  out[4] = 0;  out[5] = k; out[6] = 0;  out[7] = 0
   out[8] = s;  out[9] = 0; out[10] = c; out[11] = 0
   out[12] = tx; out[13] = ty; out[14] = tz; out[15] = 1
   return out
@@ -92,14 +97,16 @@ export class MechFlyWorld {
     this.turnPhase = (this.turnPhase + dt * TURN_RATE * turn) % TAU
     this.cyclePhase = (this.cyclePhase + dt * TAU / CYCLE_SECONDS) % TAU
 
-    const R = this.radius
-    const footprint = Math.max(this.length, 2 * R)
+    const scale = Math.min(1, DISPLAY_RADIUS / this.radius)
+    const R = this.radius * scale
+    const footprint = Math.max(this.length * scale, 2 * R)
     // Neighbouring copies sit on opposite sides, so they may overlap a little in z.
     const zStep = spacing * (0.62 * footprint + 0.55)
-    // Explode near the camera tops out at ~0.7·E (cycle only); keep that clear of the lane.
-    const laneX = lane * (R * (1 + 0.7 * E) * 0.85 + 0.45)
+    // Copies are assembled when they pass the camera (explode fades out inside ~3 units),
+    // so the lane only has to clear the assembled radius plus a small explode margin.
+    const laneX = lane * (R * (1 + 0.12 * E) + LANE_CLEAR)
     const fogEnd = frame.fogEnd
-    const reach = R * (1 + 0.7 * E) + 0.3      // behind the camera: assembled-ish copies only
+    const reach = R * (1 + 0.12 * E) + 0.3      // behind the camera: assembled copies only
     const ahead = fogEnd + R * 0.6             // past this a copy is fully fogged out
     const kMin = Math.floor((flyZ - reach) / zStep)
     const kMax = Math.ceil((flyZ + ahead) / zStep)
@@ -118,11 +125,12 @@ export class MechFlyWorld {
       // separation far away so copies arrive as a cloud of parts and settle as they near.
       const w = 0.5 - 0.5 * Math.cos(this.cyclePhase + k * 1.9)
       const cyc = smooth(0.12, 0.88, w)
-      const e = E * (0.12 + 0.58 * cyc + 0.45 * far)
+      const near = smooth(0.8, 3.2, dist)   // 0 beside / behind the camera, 1 from ~3 units out
+      const e = E * (0.12 + (0.58 * cyc + 0.45 * far) * near)
       const tx = side * laneX
       const ty = -0.08 + 0.1 * Math.sin(k * 1.3)
       const angle = this.turnPhase * (k % 3 === 0 ? -1 : 1) + k * 2.1
-      gl.uniformMatrix4fv(pLine.u.uModel, false, modelTurn(this.model, tx, ty, flyZ - k * zStep, angle))
+      gl.uniformMatrix4fv(pLine.u.uModel, false, modelTurn(this.model, tx, ty, flyZ - k * zStep, angle, scale))
       gl.uniform1f(pLine.u.uExplode, e)
       gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + k * 0.31))
       // LOD: the parser orders whole edges by importance, so a prefix stays clean.

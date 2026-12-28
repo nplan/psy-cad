@@ -21,7 +21,8 @@
 // 3 small circle (holes, screw heads; radius < 3.2 mm), 4 medium circle.
 const ROLE_WEIGHT = [1.0, 1.1, 0.9, 0.3, 0.75]
 const ROLE_W = [0.0024, 0.0028, 0.0022, 0.0030, 0.0030]
-const ROLE_A = [0.40, 0.38, 0.42, 0.50, 0.48]
+// Phase D: brighter so both assemblies read clearly from the first frame.
+const ROLE_A = [0.58, 0.55, 0.60, 0.64, 0.62]
 const SMALL_CIRCLE_SHARE = 0.12   // at most this share of the budget goes to role-3 edges
 const MIN_CHAIN_LEN = 0.004       // world units; shorter edges are invisible at flight distance
 // A rebuilt "part" (connected wireframe) larger than this share of all segments is
@@ -324,7 +325,7 @@ export function parseMech(buffer, {budget = 48000} = {}) {
       const r = role[s]
       const k = w * 10
       for (let c = 0; c < 6; c++) lines[k + c] = P[s * 6 + c]
-      const boost = w < hero ? 1.15 : 1.0   // the silhouette prefix reads a touch stronger
+      const boost = w < hero ? 1.25 : 1.0   // the silhouette prefix reads a touch stronger
       lines[k + 6] = (ROLE_W[r] ?? 0.0024) * boost
       lines[k + 7] = (ROLE_A[r] ?? 0.4) * boost
       lines[k + 8] = r

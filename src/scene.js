@@ -1,7 +1,9 @@
 // =====================================================================================
-//  SCENE — WebGL2 plumbing: 2D layer textures, 3D HDR pass, feedback ping-pong, bloom, composite.
+//  SCENE — WebGL2 plumbing: 3D HDR pass, feedback ping-pong, bloom, composite.
 // =====================================================================================
-import {VS, FS_SCENE, FS_TRAIL, FS_BRIGHT, FS_BLUR, FS_COMP} from './shaders.js'
+import {VS, FS_TRAIL, FS_BRIGHT, FS_BLUR, FS_COMP} from './shaders.js'
+
+const WHITE = [1, 1, 1]
 
 export class Scene {
   constructor(canvas, {capture = false} = {}) {
@@ -17,7 +19,6 @@ export class Scene {
     this.hdr = !!half
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
     this.P = {
-      scene: this.prog(FS_SCENE),
       trail: this.prog(FS_TRAIL),
       bright: this.prog(FS_BRIGHT),
       blur: this.prog(FS_BLUR),
@@ -31,9 +32,7 @@ export class Scene {
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     gl.bindVertexArray(null)
 
-    this.T = {}; this.L = null; this.RW = 0; this.RH = 0; this.cur = 0
-    const z = new Uint8Array(4)
-    this.blank = this.tex(1, 1, z, {i: gl.RGBA8, t: gl.UNSIGNED_BYTE})
+    this.T = {}; this.RW = 0; this.RH = 0; this.cur = 0
   }
 
   sh(type, src) {
@@ -68,17 +67,6 @@ export class Scene {
     const gl = this.gl, t = this.tex(w, h), f = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
     return {t, f, w, h}
-  }
-
-  /** Upload a prepared board / rasterised CAD drawing as GPU textures (v2 2D worlds). */
-  setBoard(bd) {
-    const gl = this.gl, u8 = {i: gl.RGBA8, t: gl.UNSIGNED_BYTE}
-    if (this.L) for (const t of this.L.tex) gl.deleteTexture(t)
-    const tex = bd.canvases.map(c => this.tex(c.width, c.height, c, u8, true))
-    tex.push(this.tex(bd.fields.fw, bd.fields.fh, bd.fields.F, u8, true))
-    tex.push(this.tex(bd.fields.fw, bd.fields.fh, bd.fields.N, u8, false))
-    this.L = {tex, aspect: bd.aspect}
-    this.clearFeedback()
   }
 
   clearFeedback() {
@@ -127,30 +115,13 @@ export class Scene {
     this.pass(this.P.blur, T.b2a, u => { this.bind(u.uSrc, 0, T.b2b.t); gl.uniform2f(u.uDir, 0, 2 / T.b2a.h) })
     this.pass(this.P.comp, null, u => {
       this.bind(u.uFb, 0, dst.t); this.bind(u.uB1, 1, T.b1a.t); this.bind(u.uB2, 2, T.b2a.t)
-      for (const k in post) if (u[k]) gl.uniform1f(u[k], post[k])
-    })
-  }
-
-  /** Render v2 2D CAD board through ping-pong feedback + bloom + grade */
-  render(U, post) {
-    const gl = this.gl, T = this.T, L = this.L
-    if (!L) return
-    const src = this.cur ? T.fb1 : T.fb0, dst = this.cur ? T.fb0 : T.fb1
-    this.pass(this.P.scene, dst, u => {
-      for (const k in U) {
-        const loc = u[k]; if (!loc) continue
-        const v = U[k]
+      for (const k in post) {
+        const loc = u[k], v = post[k]
+        if (!loc || v == null) continue
         if (typeof v === 'number') gl.uniform1f(loc, v)
-        else if (v.length === 2) gl.uniform2fv(loc, v)
-        else if (v.length === 3) gl.uniform3fv(loc, v)
-        else if (v.length === 4) gl.uniform4fv(loc, v)
+        else gl.uniform3f(loc, v[0], v[1], v[2])
       }
-      gl.uniform1f(u.uAspect, L.aspect)
-      ;['uC0', 'uC1', 'uC2', 'uC3', 'uC4', 'uF', 'uN'].forEach((n, i) => this.bind(u[n], i, L.tex[i]))
-      this.bind(u.uPrev, 7, src.t)
     })
-    this.cur ^= 1
-    this.finishPost(dst, post)
   }
 
   /** Render a v3 3D fly-through world into HDR buffer -> feedback trails -> bloom -> grade */
@@ -175,6 +146,8 @@ export class Scene {
       this.bind(u.uPrev, 1, src.t)
       gl.uniform1f(u.uDecay, trailU.uDecay)
       gl.uniform1f(u.uTrailShift, trailU.uTrailShift)
+      const tt = trailU.uTrailTint || WHITE
+      gl.uniform3f(u.uTrailTint, tt[0], tt[1], tt[2])
       gl.uniform1f(u.uIntensity, trailU.uIntensity)
       gl.uniform1f(u.uBoardFade, trailU.uBoardFade)
       // HDR targets keep linear light; only an RGBA8 fallback needs the old soft cap.

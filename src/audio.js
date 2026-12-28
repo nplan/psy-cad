@@ -10,13 +10,21 @@
 //  currentTime - (baseLatency + outputLatency), i.e. when the speakers play the
 //  sample, instead of when the graph first sees it. Mic and tab capture are already
 //  late relative to the room, so they are shown as soon as the packet arrives.
+//
+//  Music features for colour and brightness (src/features.js) come from a 4096-point
+//  AnalyserNode spectrum read once per rendered frame: A-weighted loudness, centroid,
+//  flatness, flux, 8 log bands and 200–3500 Hz chroma (key / mode). They only steer
+//  colour, glow and line brightness. Nothing here can reach the camera.
 // =====================================================================================
+import {FeatureEngine} from './features.js'
+
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 const lerp = (a, b, k) => a + (b - a) * k
 const TAU = Math.PI * 2
 const HOP = 128
 const FFTN = 256
 const CAP = 4096
+const ANALYSER_N = 4096
 
 const WORKLET = `
 const TAU = Math.PI * 2
@@ -190,6 +198,7 @@ export class AudioEngine {
     this.out = {
       bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false,
       beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
+      feat: null,
     }
     this.onChange = () => {}
   }
@@ -198,11 +207,15 @@ export class AudioEngine {
     if (!this.ctx) {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)()
       this.an = this.ctx.createAnalyser()
-      this.an.fftSize = 1024
+      this.an.fftSize = ANALYSER_N
       this.an.smoothingTimeConstant = 0
       this.an.minDecibels = -90
       this.an.maxDecibels = -20
       this.freq = new Uint8Array(this.an.frequencyBinCount)
+      this.fDb = new Float32Array(this.an.frequencyBinCount)
+      this.fMag = new Float32Array(this.an.frequencyBinCount)
+      this.fTime = new Float32Array(this.an.fftSize)
+      this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
       this.rate = this.ctx.sampleRate / HOP
       try {
         const url = URL.createObjectURL(new Blob([WORKLET], {type: 'application/javascript'}))
@@ -253,6 +266,24 @@ export class AudioEngine {
     this.levelHold = 0
     this.lastPacketT = -1
     this.beatCount = 0
+    // Fresh feature history per source, so a new song does not inherit the old key.
+    if (this.ctx && this.an) this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
+    this.out.feat = null
+  }
+
+  /** One 4096-point spectrum + window per frame → src/features.js. Main thread only. */
+  analyseFrame(dt) {
+    const an = this.an, f = this.feat
+    if (!an || !f) return null
+    an.getFloatFrequencyData(this.fDb)
+    an.getFloatTimeDomainData(this.fTime)
+    const db = this.fDb, mag = this.fMag
+    for (let k = 0; k < db.length; k++) mag[k] = db[k] > -200 ? 10 ** (db[k] / 20) : 0
+    // Onset density over the last 4 s comes from the worklet's onset list.
+    const now = this.lastPacketT
+    let n = 0
+    for (let i = this.onsets.length - 1; i >= 0 && now - this.onsets[i].t < 4; i--) n++
+    return f.push(mag, this.fTime, this.ctx.currentTime, dt, {bpm: this.conf > 0.14 ? this.bpm : 0, onsetDensity: n / 4})
   }
 
   set(kind, label) { this.kind = kind; this.label = label; this.onChange(kind, label) }
@@ -309,6 +340,9 @@ export class AudioEngine {
     return (this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0)
   }
 
+  // Without an AudioWorklet: bands and flux from the AnalyserNode. Everything below is in Hz
+  // (bin index = Hz / binWidth), so it follows the 4096-point analyser (~11.7 Hz bins at
+  // 48 kHz). The window is 85 ms long, so the timestamp is its centre.
   fallbackTick() {
     if (this.wk || !this.ctx || !this.an || !this.node) return
     const f = this.freq
@@ -596,9 +630,11 @@ export class AudioEngine {
         if (od < dt + 0.012) onsetV = Math.max(onsetV, this.onsets[i].s)
       }
       if (beat) kick = Math.max(kick, 0.72 + 0.28 * this.conf)
+      o.feat = dt > 0 ? this.analyseFrame(dt) : o.feat
     } else {
       this.levelHold *= Math.exp(-dt / 0.4)
       this.lastHeard = 0
+      o.feat = null
     }
 
     const liveTarget = clamp((this.levelHold - 0.05) / 0.16, 0, 1)

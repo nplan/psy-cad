@@ -1,10 +1,14 @@
 // =====================================================================================
 //  CONFIG & PRESETS — defaults < embedded JSON (#pcbviz-config) < localStorage < URL
-//  Original PR #2 palettes only. Presets JSON stays backward-compatible with v2.
+//  Presets JSON stays backward-compatible with v2 / v3 (retired keys are migrated).
 // =====================================================================================
 export const LAYER_KEYS = ['top', 'bottom', 'inner', 'silk', 'drill', 'outline', 'pours', 'pads']
 
+// 'mood' is the default: its colours are generated live on the joyful OKLCH arc
+// (258° indigo → 342° pink) by src/features.js. The hex values here are only its resting
+// swatch for the dock. The other palettes are the original fixed themes, kept as options.
 export const PALETTES = {
+  mood:      {mood: true, topA: '#7a5cff', topB: '#e04ee8', botA: '#4f63ff', botB: '#ff4fc1', inA: '#9a52f5', inB: '#b44cf0', pad: '#ff5fd0', via: '#ff6ab4', silk: '#c9a8ff', edge: '#a77bff'},
   neon:      {topA: '#ff1744', topB: '#ff2bd6', botA: '#2546ff', botB: '#00e5ff', inA: '#7c3cff', inB: '#00b8a0', pad: '#ff4fd8', via: '#ff8a1f', silk: '#a8dcff', edge: '#19e3ff'},
   synthwave: {topA: '#ff2a6d', topB: '#ff00c8', botA: '#7b2cff', botB: '#05d9e8', inA: '#b000c5', inB: '#3d1bff', pad: '#ffd319', via: '#ff9e00', silk: '#f7c6ff', edge: '#05d9e8'},
   ice:       {topA: '#00d5ff', topB: '#7df9ff', botA: '#2a5cff', botB: '#6f2cff', inA: '#1b3a9a', inB: '#00ffd0', pad: '#ffffff', via: '#ff8a1f', silk: '#cfefff', edge: '#9ff6ff'},
@@ -14,6 +18,7 @@ export const PALETTES = {
 }
 
 export const PALETTE_LIST = [
+  {id: 'mood',      name: 'Mood'},
   {id: 'neon',      name: 'Neon'},
   {id: 'synthwave', name: 'Synthwave'},
   {id: 'ice',       name: 'Ice'},
@@ -34,10 +39,18 @@ export const is3DType = typeId => {
   return !!(c && c.world3d)
 }
 
+// Panel layout: sections → groups → knobs. Vis-type groups open only for their world.
+export const KNOB_SECTIONS = [
+  {id: 'vis', title: 'Vis type'},
+  {id: 'music', title: 'Music reactivity'},
+  {id: 'general', title: 'General'},
+]
+
 export const KNOB_GROUPS = [
   {
     id: 'vis-pcb',
-    title: 'Vis type · PCB',
+    section: 'vis',
+    title: 'PCB',
     world: 'pcb3d',
     knobs: [
       {key: 'pcbSpacing', label: 'Layer spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
@@ -48,7 +61,8 @@ export const KNOB_GROUPS = [
   },
   {
     id: 'vis-mech',
-    title: 'Vis type · Mechanical',
+    section: 'vis',
+    title: 'Mechanical',
     world: 'mech',
     knobs: [
       {key: 'mechSpacing', label: 'Copy spacing',  min: 0.35, max: 2.4, step: 0.05, def: 1.00},
@@ -60,7 +74,8 @@ export const KNOB_GROUPS = [
   },
   {
     id: 'vis-tables',
-    title: 'Vis type · Tables',
+    section: 'vis',
+    title: 'Tables',
     world: 'tables',
     knobs: [
       {key: 'tableSpacing', label: 'Sheet spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
@@ -71,41 +86,56 @@ export const KNOB_GROUPS = [
   },
   {
     id: 'music',
-    title: 'Music reactivity',
+    section: 'music',
+    title: 'Response',
     knobs: [
       {key: 'audioGain',   label: 'Audio gain',        min: 0, max: 2.5, step: 0.05, def: 1.0},
-      {key: 'musicBright', label: 'Music brightness',  min: 0, max: 1.5, step: 0.05, def: 0.32},
+      {key: 'musicBright', label: 'Music brightness',  min: 0, max: 1.5, step: 0.05, def: 0.70},
       {key: 'musicGlow',   label: 'Glow reactivity',   min: 0, max: 1.5, step: 0.05, def: 0.55},
+      {key: 'bandReact',   label: 'Band react',        min: 0, max: 2.0, step: 0.05, def: 1.0},
+      {key: 'beatPunch',   label: 'Beat halo',         min: 0, max: 2.0, step: 0.05, def: 0.70},
       {key: 'pulseCap',    label: 'Pulse cap',         min: 0.15, max: 1.2, step: 0.05, def: 0.62},
       {key: 'onsetSens',   label: 'Onset threshold',   min: 0.2, max: 2.4, step: 0.05, def: 1.0},
-      {key: 'bassReact',   label: 'Bass react',        min: 0, max: 2.5, step: 0.05, def: 1.0},
-      {key: 'midReact',    label: 'Mid react',         min: 0, max: 2.5, step: 0.05, def: 1.0},
-      {key: 'highReact',   label: 'High react',        min: 0, max: 2.5, step: 0.05, def: 1.0},
-      {key: 'beatPunch',   label: 'Beat punch',        min: 0, max: 2.0, step: 0.05, def: 0.70},
-      {key: 'chroma',      label: 'Colour fringe',     min: 0, max: 2.5, step: 0.05, def: 0.42},
       {key: 'tempoPrior',  label: 'Tempo prior',       min: 70, max: 170, step: 1, def: 120, fmt: v => Math.round(v) + ' bpm'},
     ],
   },
   {
-    id: 'general',
-    title: 'General',
+    id: 'mood',
+    section: 'music',
+    title: 'Mood',
+    knobs: [
+      {key: 'moodAmount',  label: 'Mood colours',      min: 0, max: 1.0, step: 0.05, def: 0.85},
+      {key: 'moodSpeed',   label: 'Mood speed',        min: 0.25, max: 3.0, step: 0.05, def: 1.0},
+      {key: 'hueDrift',    label: 'Idle drift',        min: 0, max: 2.0, step: 0.05, def: 0.22},
+      {key: 'hueShift',    label: 'Colour phase',      min: 0, max: 6.28, step: 0.05, def: 0.0},
+    ],
+  },
+  {
+    id: 'flight',
+    section: 'general',
+    title: 'Flight',
     knobs: [
       {key: 'flySpeed',       label: 'Flight speed',    min: 0.0,  max: 3.0,  step: 0.05,  def: 0.78},
       {key: 'flyFov',         label: 'Field of view',   min: 35,   max: 95,   step: 1,     def: 62, fmt: v => Math.round(v) + '°'},
       {key: 'flyFog',         label: 'Fog / depth',     min: 0.25, max: 2.5,  step: 0.05,  def: 1.00},
-      {key: 'flyLineWidth',   label: 'Line width',      min: 0.4,  max: 3.0,  step: 0.05,  def: 1.15},
-      {key: 'flyGlow',        label: 'Line glow',       min: 0.0,  max: 2.0,  step: 0.05,  def: 0.72},
       {key: 'flySway',        label: 'Camera sway',     min: 0.0,  max: 2.0,  step: 0.05,  def: 0.62},
       {key: 'flyRoll',        label: 'Camera bank',     min: 0.0,  max: 2.0,  step: 0.05,  def: 0.40},
+    ],
+  },
+  {
+    id: 'look',
+    section: 'general',
+    title: 'Look',
+    knobs: [
+      {key: 'flyLineWidth',   label: 'Line width',      min: 0.4,  max: 3.0,  step: 0.05,  def: 1.15},
+      {key: 'flyGlow',        label: 'Line glow',       min: 0.0,  max: 2.0,  step: 0.05,  def: 0.72},
       {key: 'exposure',       label: 'Exposure',        min: 0.5,  max: 2.5,  step: 0.05,  def: 1.10},
-      {key: 'bloomThreshold', label: 'Bloom threshold', min: 0.0,  max: 0.8,  step: 0.02,  def: 0.22},
-      {key: 'intensity',      label: 'Intensity',       min: 0.2,  max: 2.2,  step: 0.05,  def: 0.92},
       {key: 'saturation',     label: 'Saturation',      min: 0.2,  max: 2.0,  step: 0.05,  def: 1.14},
-      {key: 'hueShift',       label: 'Hue phase',       min: 0,    max: 6.28, step: 0.05,  def: 0.0},
-      {key: 'hueDrift',       label: 'Hue drift',       min: 0,    max: 2.0,  step: 0.05,  def: 0.22},
-      {key: 'trails',         label: 'Trails',          min: 0,    max: 0.96, step: 0.02,  def: 0.34},
-      {key: 'trailShift',     label: 'Trail hue shift', min: 0,    max: 0.20, step: 0.005, def: 0.012, fmt: v => v.toFixed(3)},
       {key: 'bloom',          label: 'Bloom',           min: 0,    max: 2.0,  step: 0.05,  def: 0.58},
+      {key: 'bloomThreshold', label: 'Bloom threshold', min: 0.0,  max: 0.8,  step: 0.02,  def: 0.22},
+      {key: 'trails',         label: 'Trails',          min: 0,    max: 0.96, step: 0.02,  def: 0.34},
+      {key: 'trailShift',     label: 'Trail tint',      min: 0,    max: 0.20, step: 0.005, def: 0.012, fmt: v => v.toFixed(3)},
+      {key: 'chroma',         label: 'Colour fringe',   min: 0,    max: 2.5,  step: 0.05,  def: 0.30},
       {key: 'grain',          label: 'Film grain',      min: 0,    max: 2.0,  step: 0.05,  def: 0.15},
       {key: 'vignette',       label: 'Vignette',        min: 0,    max: 1.0,  step: 0.05,  def: 0.22},
     ],
@@ -117,7 +147,9 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 
 // v4 (Phase A+B): single tone-map pass, joyful grade, PCB as the starting world.
 // v5 (Phase C): per-part mechanical explode, turntable and lane knobs.
-export const CONFIG_VERSION = 5
+// v6 (Phase D): mood palette default, continuous music brightness, band react,
+//               intensity folded into exposure, panel regrouped.
+export const CONFIG_VERSION = 6
 
 // The tone curve changed in v4, so saved grade values from older configs no longer
 // mean the same thing. Those keys fall back to the new defaults once.
@@ -126,10 +158,9 @@ const GRADE_KEYS_V4 = ['exposure', 'saturation', 'bloomThreshold', 'grain', 'vig
 function buildDefaults() {
   const d = {
     version: CONFIG_VERSION,
-    palette: 'neon',
+    palette: 'mood',
     cadType: 'pcb3d',
     sampleId: 'wren-v',
-    textureRes: 3072,
     layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   }
   for (const k of ALL_KNOBS) d[k.key] = k.def
@@ -149,11 +180,11 @@ export const BUILTIN_PRESETS = {
     ...structuredClone(DEFAULTS),
     flySpeed: 0.42, pcbSpacing: 1.35, mechSpacing: 1.25, tableSpacing: 1.2,
     flyLineWidth: 1.05, flyGlow: 0.5, flyFog: 0.82, flySway: 0.28, flyRoll: 0.16, flyFov: 52,
-    musicGlow: 0.28, musicBright: 0.16, trails: 0.22, bloom: 0.42,
+    musicGlow: 0.28, musicBright: 0.35, moodSpeed: 0.6, trails: 0.22, bloom: 0.42,
   },
   'Dense Matrix': {
     ...structuredClone(DEFAULTS),
-    palette: 'acid', cadType: 'tables', sampleId: 'tables-sdf',
+    cadType: 'tables', sampleId: 'tables-sdf',
     flySpeed: 0.7, tableSpacing: 0.72, tableDensity: 1, tableRecalc: 1.15,
     flyLineWidth: 1.05, flyGlow: 0.8, flyFog: 1.15, trails: 0.4, bloom: 0.6,
   },
@@ -179,6 +210,8 @@ const LEGACY_TYPES = {
   mechanical: 'mech', floorplan: 'pcb3d', topo: 'pcb3d', csv: 'tables',
 }
 
+const RETIRED_KEYS = ['bassReact', 'midReact', 'highReact', 'intensity', 'textureRes', 'mechYaw']
+
 /** Map retired v2/v3 keys onto the current knob set, then drop anything unknown. */
 function migrateRaw(raw) {
   const src = {...raw}
@@ -203,6 +236,20 @@ function migrateRaw(raw) {
     delete src.mechExplode
     delete src.mechYaw
   }
+  if (ver < 6) {
+    // Neon was the old default theme, so a saved 'neon' is usually not a choice: move it
+    // to the joyful mood palette once. Other fixed themes were picked on purpose and stay.
+    if (src.palette === 'neon' || src.palette == null) src.palette = 'mood'
+    // Music brightness is now a continuous loudness response (different scale).
+    delete src.musicBright
+    // Bass/Mid/High react were never wired to the picture; one Band react replaces them.
+    const reacts = ['bassReact', 'midReact', 'highReact'].map(k => num(src[k])).filter(v => v !== undefined)
+    if (src.bandReact == null && reacts.length) src.bandReact = reacts.reduce((a, b) => a + b, 0) / reacts.length
+    // Intensity duplicated exposure; fold a changed intensity into exposure instead.
+    const inten = num(src.intensity), expo = num(src.exposure)
+    if (inten !== undefined && expo !== undefined && Math.abs(inten - 0.92) > 1e-3) src.exposure = expo * inten / 0.92
+  }
+  for (const k of RETIRED_KEYS) delete src[k]
   return src
 }
 
@@ -213,10 +260,6 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
   if (typeof raw.palette === 'string' && PALETTES[raw.palette]) cfg.palette = raw.palette
   if (typeof raw.cadType === 'string' && CAD_TYPES.some(c => c.id === raw.cadType)) cfg.cadType = raw.cadType
   if (typeof raw.sampleId === 'string' && raw.sampleId.trim()) cfg.sampleId = raw.sampleId.trim()
-  if (raw.textureRes != null) {
-    const r = +raw.textureRes
-    if (r === 2048 || r === 3072 || r === 4096) cfg.textureRes = r
-  }
   if (raw.layers && typeof raw.layers === 'object') {
     for (const k of LAYER_KEYS) if (k in raw.layers) cfg.layers[k] = !!raw.layers[k]
   }
@@ -237,7 +280,6 @@ export function serializeConfig(cfg) {
     palette: cfg.palette,
     cadType: cfg.cadType,
     sampleId: cfg.sampleId,
-    textureRes: cfg.textureRes,
     layers: {},
   }
   for (const k of LAYER_KEYS) out.layers[k] = !!cfg.layers[k]
@@ -272,7 +314,6 @@ export function loadConfig() {
   }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
   if (Q.has('sample')) cfg.sampleId = Q.get('sample')
-  if (Q.has('res')) { const r = +Q.get('res'); if (r === 2048 || r === 3072 || r === 4096) cfg.textureRes = r }
   if (Q.has('layers')) {
     const on = Q.get('layers').split(',')
     for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k)

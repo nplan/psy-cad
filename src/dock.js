@@ -10,16 +10,8 @@ const I = {
   mic:       '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M9 21h6"/>',
   tab:       '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 8.5h18M6 6.5h.01M8.5 6.5h.01"/><path d="M7 14.5h1.5l1.2-2.5 2 5 1.6-3.5 1.2 1H17"/>',
   pcb3d:     '<path d="M12 3L3 7.8 12 12.6 21 7.8 12 3z"/><path d="M3 12l9 4.8L21 12"/><path d="M3 16.2L12 21l9-4.8"/>',
-  cern:      '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.4"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3"/>',
   tables:    '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9h17M3.5 14h17M9 9v10.5M14.5 9v10.5"/>',
-  pcb:       '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 7V3.5M14 7V3.5M10 20.5V17M14 20.5V17M7 10H3.5M7 14H3.5M20.5 10H17M20.5 14H17"/><circle cx="12" cy="12" r="1.3"/>',
-  schematic: '<circle cx="6" cy="7" r="1.6"/><circle cx="18" cy="12" r="1.6"/><circle cx="8" cy="18" r="1.6"/><path d="M7.4 7.8L16.5 11.2M7.2 8.6L7.6 16.4M9.6 17.6L16.6 13"/>',
-  chip:      '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M8 4v16M12 4v16M16 4v16M4 8h16M4 12h16M4 16h16" opacity=".55"/>',
   mech:      '<circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/>',
-  plan:      '<path d="M3.5 4h17v16h-17z"/><path d="M3.5 12h6M13 4v6M13 13.5V20M9.5 12a3.5 3.5 0 013.5 3.5"/>',
-  topo:      '<path d="M4 16c2-4 4-4 6 0s4 4 6 0 4-4 4 0"/><path d="M4 11c2-3 4-3 6 0s4 3 6 0 4-3 4 0"/><path d="M4 6.5c2-2 4-2 6 0s4 2 6 0 4-2 4 0"/>',
-  csv:       '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 9h16M4 14h16M9 4v16M14 4v16"/>',
-  upload:    '<path d="M12 16V5M7.5 9.5L12 5l4.5 4.5M5 19h14"/>',
   fsEnter:   '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   fsExit:    '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   check:     '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
@@ -28,7 +20,7 @@ const I = {
 
 const svg = (n, c = 'ico') => `<svg class="${c}" viewBox="0 0 24 24">${I[n] || ''}</svg>`
 const dots = id => {
-  const p = PALETTES[id] || PALETTES.neon
+  const p = PALETTES[id] || PALETTES.mood
   return `<span class="dots3"><i style="background:${p.topA}"></i><i style="background:${p.botB}"></i><i style="background:${p.pad}"></i></span>`
 }
 
@@ -38,7 +30,7 @@ export function mountDock(opts) {
   const state = {
     sound: opts.sound || 'off',
     cad: opts.cad || 'pcb3d',
-    theme: opts.theme || 'neon',
+    theme: opts.theme || 'mood',
   }
   const groups = {
     sound: [
@@ -111,12 +103,6 @@ export function mountDock(opts) {
   }
 
   dock.addEventListener('click', e => {
-    const imp = e.target.closest('[data-action="import"]')
-    if (imp) {
-      closeMenus()
-      opts.onImport && opts.onImport()
-      return
-    }
     const opt = e.target.closest('.opt')
     if (opt) {
       const pill = opt.closest('.pill[data-key]')

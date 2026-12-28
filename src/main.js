@@ -1,8 +1,11 @@
 // =====================================================================================
 //  MAIN — Psy-CAD v3 infinite 3D fly-through.
 //  Camera speed, sway, roll and FOV come only from knobs. Music drives glow,
-//  colour and brightness, with beat-locked pulses under the pulse cap and one
-//  soft, rate-limited beat halo. Rendering is camera-relative (eye at z = 0).
+//  colour and brightness only: the mood engine (features.js) picks colours on the
+//  joyful indigo-to-pink arc (258°–342° OKLCH), a continuous loudness envelope sets
+//  brightness, three band groups weight the line roles, and beat-locked pulses stay
+//  under the pulse cap with one soft, rate-limited beat halo. Rendering is
+//  camera-relative (eye at z = 0).
 // =====================================================================================
 import {AudioEngine} from './audio.js'
 import {Scene} from './scene.js'
@@ -13,6 +16,7 @@ import {TablesFlyWorld} from './worlds/tables-world.js'
 import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3} from './config.js'
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
+import {MoodDirector, moodColors, arcColor} from './features.js'
 
 const Q = new URLSearchParams(location.search)
 const CAPTURE = Q.get('capture') === '1'
@@ -106,7 +110,7 @@ async function activateEntry(entry, {fast = false} = {}) {
     S.boardFadeTarget = 1
     updateCredit()
     if (dock) dock.set('cad', entry.type)
-    if (panel) { panel.sync(); panel.renderLayerTable() }
+    if (panel) panel.sync()
   } catch (e) {
     console.warn(e)
     toast('Could not load world: ' + (e.message || e), 6000)
@@ -143,14 +147,23 @@ function updateCredit() {
 }
 
 let pal = null
+let accentKey = ''
+function setAccent(a, b) {
+  const key = a + b
+  if (key === accentKey) return
+  accentKey = key
+  const r = document.documentElement.style
+  r.setProperty('--accent', a)
+  r.setProperty('--accent2', b)
+}
+const cssRgb = c => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`
 function applyPalette(id) {
   if (id && PALETTES[id]) cfg.palette = id
-  const p = PALETTES[cfg.palette] || PALETTES.neon
-  pal = {}
-  for (const k in p) pal[k] = hex3(p[k])
-  const r = document.documentElement.style
-  r.setProperty('--accent', p.topB)
-  r.setProperty('--accent2', p.botB)
+  if (!PALETTES[cfg.palette]) cfg.palette = 'mood'
+  const p = PALETTES[cfg.palette]
+  pal = {mood: !!p.mood}
+  for (const k in p) if (k !== 'mood') pal[k] = hex3(p[k])
+  setAccent(p.topB, p.botB)
   if (dock) dock.set('theme', cfg.palette)
 }
 applyPalette()
@@ -158,6 +171,9 @@ applyPalette()
 const S = {
   t: 0, frames: 0,
   smoothDrive: 0, smoothBass: 0, smoothEnergy: 0,
+  // Mood engine output (hue on the joyful arc, chroma, valence/arousal, loudness level,
+  // 3 band groups) and the six role colours derived from it.
+  mood: null, moodCols: null, bands: [1, 1, 1],
   flyZ: 0.4, flyVel: 0, swayPhase: 0, rollPhase: 0, beatTotal: 0,
   hue: 0, glitch: 0, manualGlitch: 0,
   boardFade: 0, boardFadeTarget: 1,
@@ -187,17 +203,27 @@ function update(dt, audioDt = dt) {
   S.frames++
   const raw = audioOverride ? audioOverride : audio.update(audioDt)
   const gain = cfg.audioGain
-  const drive = clamp(raw.drive * clamp(gain, 0, 1.5), 0, 1)
-  const bass = clamp(raw.bass * gain * cfg.bassReact, 0, 1.8)
-  const mid = clamp(raw.mid * gain * cfg.midReact, 0, 1.8)
-  const high = clamp(raw.high * gain * cfg.highReact, 0, 1.8)
+  const gain01 = clamp(gain, 0, 1.5)
+  const drive = clamp(raw.drive * gain01, 0, 1)
   const kick = clamp(raw.kick * gain * cfg.beatPunch, 0, 1.8)
   const energy = clamp(raw.energy * gain, 0, 1.6)
 
   const dTau = drive > S.smoothDrive ? 0.65 : 1.15
   S.smoothDrive += (drive - S.smoothDrive) * (1 - Math.exp(-dt / dTau))
-  S.smoothBass += (bass - S.smoothBass) * (1 - Math.exp(-dt / 0.25))
+  S.smoothBass += (clamp(raw.bass * gain, 0, 1.8) - S.smoothBass) * (1 - Math.exp(-dt / 0.25))
   S.smoothEnergy += (energy - S.smoothEnergy) * (1 - Math.exp(-dt / 0.45))
+
+  // Mood engine: key / valence / arousal -> hue on the joyful arc (springs, clamped,
+  // never wraps), continuous loudness level, 3 band groups. Colour and light only.
+  const mood = S.mood = moodDirector.step(raw.feat || null, dt, {
+    drive: gain01 > 0 ? clamp(raw.drive, 0, 1) : 0,
+    amount: cfg.moodAmount ?? 0.85,
+    speed: cfg.moodSpeed ?? 1,
+    drift: cfg.hueDrift ?? 0.22,
+  })
+  // Band react: per-role line weight around 1 (exactly 1 in silence, about ±20% at 1.0).
+  const br = clamp(cfg.bandReact ?? 1, 0, 2) * Math.min(1, gain01)
+  for (let i = 0; i < 3; i++) S.bands[i] = 1 + br * 0.4 * (mood.bands[i] - 0.5)
 
   if (audioRecorder) {
     audioRecorder.push({
@@ -229,8 +255,9 @@ function update(dt, audioDt = dt) {
   S.manualGlitch = Math.max(0, S.manualGlitch - dt)
   S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 9 : 2.6), 0, 1)
 
-  const bright = cfg.musicBright ?? 0
-  S.hue += dt * cfg.hueDrift * (0.06 + 0.1 * mid * bright)
+  // Colour phase walks between the role colour pairs (never off the palette); a
+  // livelier mood walks a little faster.
+  S.hue += dt * cfg.hueDrift * (0.06 + 0.08 * mood.arousal * mood.live)
 
   const worldSpeedBase = board && board.type === 'tables' ? 1.12 : board && board.type === 'mech' ? 0.9 : 1.02
   const targetVel = cfg.flySpeed * worldSpeedBase
@@ -241,15 +268,41 @@ function update(dt, audioDt = dt) {
 
   S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 2.2 : 5.0), 0, 1)
   S.dt = dt
-  return {raw, drive, bass, mid, high, kick, halo, energy, dt}
+  return {raw, drive, kick, halo, energy, mood, dt}
 }
+
+const moodDirector = new MoodDirector()
+let accentTick = 0
 
 function render(a) {
   if (!board) return
-  const {raw, mid, high, halo, dt} = a
-  const bright = cfg.musicBright ?? 0
+  const {raw, halo, mood, dt} = a
+  // Music brightness: a smooth, continuous push from the loudness envelope (no gate).
+  // Exactly 1.0 in silence; quiet passages dip slightly, loud ones lift.
+  const bright = clamp(cfg.musicBright ?? 0.7, 0, 1.5)
+  const loudPush = bright * 0.4 * (mood.level - 0.4 * mood.live) * Math.min(1, clamp(cfg.audioGain, 0, 1.5))
+  const intensity = 0.92 * (1 + loudPush)
+  const moodAmt = clamp(cfg.moodAmount ?? 0.85, 0, 1)
+
+  let colors, trailTint, fringeA, fringeB
+  if (pal.mood) {
+    S.moodCols = moodColors(mood.hue, mood.chroma, mood.arousal, S.moodCols)
+    colors = S.moodCols
+    trailTint = arcColor(mood.hue, 0.25, mood.chroma)
+    fringeA = arcColor(mood.hue, -0.6, mood.chroma, 0.62)
+    fringeB = arcColor(mood.hue, 0.6, mood.chroma, 0.74)
+    if ((++accentTick % 20) === 0) setAccent(cssRgb(colors[1]), cssRgb(colors[3]))
+  } else {
+    colors = [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]
+    trailTint = pal.botB
+    fringeA = pal.topA
+    fringeB = pal.botB
+  }
+
   const post = {
     uChroma: cfg.chroma * 0.45,
+    uFringeA: fringeA,
+    uFringeB: fringeB,
     uExposure: cfg.exposure,
     uSaturation: cfg.saturation,
     uTime: wrap(S.t, 1000),
@@ -278,12 +331,14 @@ function render(a) {
   const view = mat4LookAt([camX, camY, 0], [lookX, lookY, -4.5], up)
   const proj = mat4Perspective(fovRad, sA, 0.05, 120.0)
 
-  const baseFogEnd = isMech ? 6.2 : isTables ? 7.4 : 7.8
+  const baseFogEnd = isMech ? 7.2 : isTables ? 7.4 : 7.8
   const fogEnd = baseFogEnd / Math.max(0.25, cfg.flyFog)
   const frame = {
     view, proj, w: scene.RW, h: scene.RH,
     lineWidth: cfg.flyLineWidth,
-    glow: cfg.flyGlow,
+    // Livelier music glows a touch more, calmer music a touch less.
+    glow: cfg.flyGlow * (1 + 0.25 * mood.live * moodAmt * (mood.arousal - 0.4)),
+    bands: S.bands,
     fogStart: fogEnd * (isTables ? 0.12 : 0.18),
     fogEnd,
     nearFade0: 0.12,
@@ -299,7 +354,7 @@ function render(a) {
     kick: Math.min(1.0, halo),
     beatWave: cfg.musicGlow ?? 0,
     pulseCap: cfg.pulseCap ?? 0.62,
-    colors: [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via],
+    colors,
   }
   // Trails decay per second, not per frame: 120 Hz ProMotion matches 60 Hz.
   const frames60 = clamp(dt, 0, 0.1) * 60
@@ -307,14 +362,15 @@ function render(a) {
   const trailU = {
     uDecay: Math.pow(decay60, frames60),
     uTrailShift: 1 - Math.pow(1 - clamp(cfg.trailShift, 0, 0.99), frames60),
-    uIntensity: cfg.intensity * (1 + bright * S.smoothDrive * 0.22),
+    uTrailTint: trailTint,
+    uIntensity: intensity,
     uBoardFade: S.boardFade,
   }
   scene.render3D((w, h) => {
     frame.w = w; frame.h = h
     board.world.render({
       cfg, flyZ: S.flyZ, camX, camY, time: S.t, dt,
-      bass: S.smoothBass, mid, high, kick: halo, drive: S.smoothDrive, frame,
+      kick: halo, drive: S.smoothDrive, frame,
     })
   }, trailU, post)
 }
@@ -403,7 +459,7 @@ function frame(now) {
   if (!renderHeld) {
     const a = update(dt, Math.min(0.5, rawDt))
     render(a)
-    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo())
+    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood)
     // Ignore long stalls (tab switches) so they do not count as slow frames.
     if (rawDt < 0.25) {
       noteFrameTime(rawDt * 1000)
@@ -513,9 +569,15 @@ window.__viz = {
     const a = update(dt, dt)
     audioOverride = null
     render(a)
-    if (panel) panel.updateMeters(a.raw, audio.label, perfInfo())
+    if (panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood)
   },
   perf: () => perfInfo(),
+  /** Mood engine snapshot: arc hue, chroma, valence/arousal, level, bands, key, colours. */
+  mood: () => S.mood && {
+    ...S.mood, bands: [...S.mood.bands], key: S.mood.key && {...S.mood.key},
+    lineBands: [...S.bands], palette: cfg.palette,
+    colors: (pal.mood && S.moodCols ? S.moodCols : [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]).map(c => [...c]),
+  },
   holdRender(on) { renderHeld = !!on },
   grab(quality = 0.92) { return canvas.toDataURL('image/jpeg', quality) },
   setPalette(id) { applyPalette(id); saveConfig(cfg); panel && panel.sync() },

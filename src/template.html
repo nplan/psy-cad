@@ -11,7 +11,7 @@
 </script>
 <style>
   :root{
-    --accent:#ff2bd6; --accent2:#00e5ff;
+    --accent:#e04ee8; --accent2:#ff4fc1;
     --ink:#ffffff; --ink2:rgba(255,255,255,.62);
     --glass-tint:255,255,255; --shadow:0,0,0;
     --ease:cubic-bezier(.2,.9,.25,1.05); --ease2:cubic-bezier(.3,.7,.2,1);
@@ -89,7 +89,6 @@
   .opt.sel{background:rgba(255,255,255,.16)}
   .opt .check{margin-left:auto;width:15px;height:15px;opacity:0;flex:none}
   .opt.sel .check{opacity:1}
-  .opt-import{color:rgba(168,224,255,.92);font-size:13px}
   .menu-div{height:1px;background:rgba(255,255,255,.14);margin:5px 8px}
   .menu-lbl{padding:4px 12px 2px;font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:rgba(200,224,255,.52)}
 
@@ -120,6 +119,12 @@
   .p-meters{margin:10px 0;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(150,185,255,.12)}
   .p-m-top{display:flex;justify-content:space-between;font-size:10px;letter-spacing:.14em;opacity:.82;margin-bottom:6px}
   .p-m-perf{opacity:.62;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+  .p-m-mood{opacity:.9;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+  .p-swatch{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;margin:0 0 7px}
+  .p-swatch i{display:block;height:6px;border-radius:99px;background:rgba(255,255,255,.1)}
+  .p-section{margin:14px 0 4px}
+  .p-sec-h{margin:0 2px 2px;font-size:9px;letter-spacing:.3em;font-weight:600;opacity:.55}
+  .p-sub-h{margin:10px 0 6px;font-size:9px;letter-spacing:.2em;opacity:.6}
   .p-bars{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
   .p-bars label{display:flex;align-items:center;gap:4px;font-size:9px;opacity:.75}
   .p-bars i{flex:1;height:5px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden;display:block}

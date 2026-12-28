@@ -1,10 +1,14 @@
 # Installed build tools
 tools/node_modules/
 
-# Large capture artifacts (regenerate with tools/video.js and tools/shots.js)
+# Local verification stills and scratch scripts
 preview.mp4
 preview-small.mp4
 shots/
+
+# Python bytecode (tools/bake-mech.py)
+__pycache__/
+*.pyc
 
 # Local / OS
 .DS_Store

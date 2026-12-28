@@ -287,7 +287,8 @@ function buildSheetGeometry(fly, seed) {
   const baseCols = schema.cols.length
   const C_CALC = baseCols, C_TREND = baseCols + 1, C_FX = baseCols + 2
   const nCols = baseCols + 3
-  const nRows = 24 + ((rng() * 4) | 0)
+  // 18–21 rows: about 30% taller text than Phase C, still a dense sheet.
+  const nRows = 18 + ((rng() * 4) | 0)
   const colW = schema.colW.concat([1.15, 0.9, 1.75])
   const colName = c => (c < baseCols ? schema.cols[c] : ['CALC', 'TREND', 'FX'][c - baseCols])
   const letter = c => String.fromCharCode(65 + c)
@@ -353,14 +354,22 @@ function buildSheetGeometry(fly, seed) {
     for (let i = 0; i < s.length; i++) { pushGlyph(s.charCodeAt(i), x, y, h, role, rowSeed, colSeed, alpha); x += adv }
     return totalW
   }
-  /** Right-aligned rolling number: one digit slot per place, sign slots, static decimal point. */
-  const addNumber = (vi, x0, x1, yBot, yTop, h, dec, withSign, role, rowSeed, colSeed) => {
+  /**
+   * Right-aligned rolling number: one digit slot per place, sign slots, static decimal
+   * point. maxAbs is the largest magnitude the cell can show; the text shrinks until
+   * every needed place fits, so high digits are never cut off.
+   */
+  const addNumber = (vi, x0, x1, yBot, yTop, h, dec, withSign, role, rowSeed, colSeed, maxAbs = 0) => {
+    const intDigits = Math.max(1, Math.floor(Math.log10(Math.max(1, maxAbs))) + 1)
+    const need = Math.min(8, dec + intDigits + (withSign ? 1 : 0))
+    const dot = dec > 0 ? 1 : 0
+    h = Math.min(h, (x1 - x0 - 0.05) / ((need + dot) * 0.60))
     const adv = h * 0.60, gw = h * 0.92
     const y = (yBot + yTop - h) * 0.5
     const right = x1 - 0.028
     const slotX = j => right - (j + 1 + (dec > 0 && j >= dec ? 1 : 0)) * adv
     if (dec > 0) pushGlyph(46, right - (dec + 1) * adv, y, h, role, rowSeed, colSeed, LIVE_ALPHA)
-    let maxPlace = dec
+    let maxPlace = Math.max(dec, need - 1)
     while (maxPlace < 7 && slotX(maxPlace + 1) >= x0 + 0.02) maxPlace++
     for (let j = 0; j <= maxPlace; j++) {
       digits.push(slotX(j) - (gw - adv) * 0.5, y, gw, h, vi, j, 0, dec, role, rowSeed, colSeed, LIVE_ALPHA)
@@ -413,6 +422,8 @@ function buildSheetGeometry(fly, seed) {
   const rollB = [], rollC = []
   const staticCols = Array.from({length: baseCols}, () => [])
   const hLive = rowH * LIVE_SCALE
+  const maxB = Math.max(Math.abs(liveB.lo), Math.abs(liveB.hi))
+  const maxF = maxB + CALC.hi
   const fxFormulaH = rowH * 0.5
 
   for (let r = 0; r < nRows; r++) {
@@ -433,8 +444,8 @@ function buildSheetGeometry(fly, seed) {
 
     rollB.push(makeRoll(liveB, rng, hashU32(seed * 977 + r * 31 + 1)))
     rollC.push(makeRoll(CALC, rng, hashU32(seed * 977 + r * 31 + 2)))
-    addNumber(iB(r), colX[2], colX[3], yLow, yTop, hLive, liveB.dec, signed, 0, rowSeed, 2 / nCols)
-    addNumber(iC(r), colX[C_CALC + 1], colX[C_CALC + 2], yLow, yTop, hLive, CALC.dec, false, 2, rowSeed, (C_CALC + 1) / nCols)
+    addNumber(iB(r), colX[2], colX[3], yLow, yTop, hLive, liveB.dec, signed, 0, rowSeed, 2 / nCols, maxB)
+    addNumber(iC(r), colX[C_CALC + 1], colX[C_CALC + 2], yLow, yTop, hLive, CALC.dec, false, 2, rowSeed, (C_CALC + 1) / nCols, CALC.hi)
 
     // Live trend line
     addQuad(colX[C_TREND + 1], yLow, colX[C_TREND + 2], yTop, 1, hash1(seed * 0.37 + r * 1.91), 0.9, 4, 0.86)
@@ -442,7 +453,7 @@ function buildSheetGeometry(fly, seed) {
     // FX: the formula stays whole on the left, the rolling result sits on the right.
     const fx0 = colX[C_FX + 1], fx1 = colX[C_FX + 2]
     const fw = addText(`=B${R}+${L_CALC}${R}`, fx0, fx1, yLow, yTop, 0, 4, rowSeed, (C_FX + 1) / nCols, 0.82, 0, fxFormulaH)
-    addNumber(iF(r), fx0 + fw + 0.03, fx1, yLow, yTop, hLive, FX_DEC, signed, 4, rowSeed, (C_FX + 1) / nCols)
+    addNumber(iF(r), fx0 + fw + 0.03, fx1, yLow, yTop, hLive, FX_DEC, signed, 4, rowSeed, (C_FX + 1) / nCols, maxF)
 
     cursorCells.push(
       {x0: colX[2], x1: colX[3], y0: yLow, y1: yTop},
@@ -463,11 +474,11 @@ function buildSheetGeometry(fly, seed) {
     else if (!txt) txt = c === baseCols - 1 ? 'TOTALS' : '-'
     addText(txt, colX[c + 1], colX[c + 2], yBot, yBodyBot, c === 0 || c === baseCols - 1 ? 0 : 1, 3, 0.98, colSeed, 0.95, 0, hTot)
   }
-  addNumber(iTot, colX[2], colX[3], yBot, yBodyBot, hTot, liveB.dec, signed, 3, 0.98, 2 / nCols)
-  addNumber(iTot + 1, colX[C_CALC + 1], colX[C_CALC + 2], yBot, yBodyBot, hTot, CALC.dec, false, 3, 0.98, (C_CALC + 1) / nCols)
+  addNumber(iTot, colX[2], colX[3], yBot, yBodyBot, hTot, liveB.dec, signed, 3, 0.98, 2 / nCols, maxB * nRows)
+  addNumber(iTot + 1, colX[C_CALC + 1], colX[C_CALC + 2], yBot, yBodyBot, hTot, CALC.dec, false, 3, 0.98, (C_CALC + 1) / nCols, CALC.hi * nRows)
   addQuad(colX[C_TREND + 1], yBot, colX[C_TREND + 2], yBodyBot, 3, hash1(seed * 0.71), 0.95, 4, 0.86)
   const tw = addText('SUM', colX[C_FX + 1], colX[C_FX + 2], yBot, yBodyBot, 0, 4, 0.98, (C_FX + 1) / nCols, 0.82, 0, fxFormulaH)
-  addNumber(iTot + 2, colX[C_FX + 1] + tw + 0.03, colX[C_FX + 2], yBot, yBodyBot, hTot, FX_DEC, signed, 3, 0.98, (C_FX + 1) / nCols)
+  addNumber(iTot + 2, colX[C_FX + 1] + tw + 0.03, colX[C_FX + 2], yBot, yBodyBot, hTot, FX_DEC, signed, 3, 0.98, (C_FX + 1) / nCols, maxF * nRows)
 
   const decB = liveB.dec
   const toFx = decB >= FX_DEC ? (u => Math.round(u / 10 ** (decB - FX_DEC))) : (u => u * 10 ** (FX_DEC - decB))

@@ -1,10 +1,11 @@
 // =====================================================================================
 //  DEV TUNING PANEL (P or ?dev=1)
-//  Grouped knobs with live updates, named presets (save/load/rename/delete in
+//  Knobs in three sections (vis type, music reactivity incl. Mood, general) with
+//  live updates, a mood readout (key, valence/arousal, arc hue, colour swatch), named presets (save/load/rename/delete in
 //  localStorage), and JSON export/import (copy, download, paste, file import).
 // =====================================================================================
 import {
-  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS,
+  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_SECTIONS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS,
   serializeConfig, sanitizeConfig, getAllPresets, getActivePresetName, setActivePresetName,
   saveNamedPreset, renameNamedPreset, deleteNamedPreset, loadUserPresets, saveUserPresets,
   parseImportedJson,
@@ -18,9 +19,6 @@ export function mountPanel({
   onPalette,
   onCadType,
   onSelectSample,
-  onImportDrawing,
-  onResChange,
-  onLayerOverride,
   onToast,
   getSamples,
   getBoard,
@@ -40,11 +38,13 @@ export function mountPanel({
     <div class="p-meters" id="pMeters">
       <div class="p-m-top"><span id="pmSrc">OFF</span><span id="pmBpm">— BPM</span></div>
       <div class="p-m-top p-m-perf" title="Frame rate · display refresh · render scale · render size"><span id="pmFps">— FPS</span><span id="pmRes">—</span></div>
-      <div class="p-bars">
-        <label><span>B</span><i><b id="pmBass"></b></i></label>
-        <label><span>M</span><i><b id="pmMid"></b></i></label>
-        <label><span>H</span><i><b id="pmHigh"></b></i></label>
-        <label><span>K</span><i><b id="pmKick"></b></i></label>
+      <div class="p-m-top p-m-mood" title="Mood engine: estimated key · valence / arousal · hue on the 258°–342° arc"><span id="pmKey">— key</span><span id="pmVA">V — · A —</span><span id="pmHue">—°</span></div>
+      <div class="p-swatch" id="pmSwatch" title="Current role colours"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="p-bars" title="Loudness level and the three band groups that weight the line roles">
+        <label><span>LV</span><i><b id="pmLevel"></b></i></label>
+        <label><span>LO</span><i><b id="pmLo"></b></i></label>
+        <label><span>MI</span><i><b id="pmMi"></b></i></label>
+        <label><span>HI</span><i><b id="pmHi"></b></i></label>
       </div>
     </div>
 
@@ -80,25 +80,21 @@ export function mountPanel({
     </section>
 
     <section class="p-card">
-      <h3>DRAWING &amp; THEME</h3>
+      <h3>WORLD &amp; THEME</h3>
       <label class="p-field"><span>World</span><select id="selCadType"></select></label>
       <label class="p-field"><span>Model</span><select id="selSample"></select></label>
       <label class="p-field"><span>Theme</span><select id="selPalette"></select></label>
     </section>
 
     <div id="pKnobGroups"></div>
-
-    <details class="p-group" id="pLayers">
-      <summary><span>PCB LAYERS SHOWN</span></summary>
-      <div class="p-checks" id="layerChecks"></div>
-    </details>
   `
 
   const $ = id => root.querySelector('#' + id)
   const knobContainer = $('pKnobGroups')
 
-  // Build grouped knob sliders (collapse 2D-only groups by default when in 3D fly-through)
-  knobContainer.innerHTML = KNOB_GROUPS.map(g => `
+  // Build the sections -> groups -> sliders. Vis-type groups open only for their world;
+  // the PCB group also carries the layer toggles.
+  const groupHtml = g => `
     <details class="p-group" ${g.world ? (g.world === cfg.cadType ? 'open' : '') : 'open'} data-group="${g.id}" ${g.world ? `data-world="${g.world}"` : ''}>
       <summary>
         <span>${g.title.toUpperCase()}</span>
@@ -106,15 +102,20 @@ export function mountPanel({
       </summary>
       <div class="p-knobs">
         ${g.knobs.map(k => `
-          <label class="p-knob" title="Double-click slider to reset to ${fmtVal(k, k.def)}">
+          <label class="p-knob" title="${k.hint ? esc(k.hint) + ' · ' : ''}Double-click slider to reset to ${fmtVal(k, k.def)}">
             <span>${k.label}</span>
             <input type="range" id="r_${k.key}" min="${k.min}" max="${k.max}" step="${k.step}">
             <em id="v_${k.key}"></em>
           </label>
         `).join('')}
       </div>
-    </details>
-  `).join('')
+      ${g.world === 'pcb3d' ? '<div class="p-sub-h">LAYERS SHOWN</div><div class="p-checks" id="layerChecks"></div>' : ''}
+    </details>`
+  knobContainer.innerHTML = KNOB_SECTIONS.map(sec => `
+    <div class="p-section" data-section="${sec.id}">
+      <h2 class="p-sec-h">${sec.title.toUpperCase()}</h2>
+      ${KNOB_GROUPS.filter(g => g.section === sec.id).map(groupHtml).join('')}
+    </div>`).join('')
 
   $('selCadType').innerHTML = CAD_TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('')
   $('selPalette').innerHTML = PALETTE_LIST.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
@@ -156,7 +157,6 @@ export function mountPanel({
   function applySettingsObject(next, {preserveDrawing = true} = {}) {
     const clean = sanitizeConfig(next, DEFAULTS)
     const prevPalette = cfg.palette
-    const prevRes = cfg.textureRes
     const prevCad = cfg.cadType
     const prevSample = cfg.sampleId
     Object.assign(cfg, clean)
@@ -169,7 +169,6 @@ export function mountPanel({
     if (!preserveDrawing && (cfg.cadType !== prevCad || cfg.sampleId !== prevSample)) {
       onCadType(cfg.cadType, cfg.sampleId)
     }
-    if (onResChange && cfg.textureRes !== prevRes) onResChange(cfg.textureRes)
     onChange()
   }
 
@@ -180,17 +179,10 @@ export function mountPanel({
     if (cur) $('selSample').value = cur.id
   }
 
-  function renderLayerTable() {}
-
   function sync() {
     $('selCadType').value = cfg.cadType
     $('selPalette').value = cfg.palette
     knobContainer.querySelectorAll('details[data-world]').forEach(el => { el.open = el.dataset.world === cfg.cadType })
-    const layers = $('pLayers')
-    if (layers) {
-      layers.hidden = cfg.cadType !== 'pcb3d'
-      layers.open = cfg.cadType === 'pcb3d'
-    }
     for (const k of ALL_KNOBS) {
       const el = $('r_' + k.key)
       if (el) {
@@ -391,7 +383,11 @@ export function mountPanel({
     handleImportText(text)
   })
 
-  function updateMeters(a, label, perf) {
+  const swatch = [...$('pmSwatch').children]
+  const pct = (el, v) => { el.style.width = Math.max(0, Math.min(100, Math.round(v * 100))) + '%' }
+  const cssRgb = c => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`
+
+  function updateMeters(a, label, perf, mood) {
     if (!document.body.classList.contains('panel')) return
     if (perf) {
       $('pmFps').textContent = `${Math.round(perf.fps)} FPS · ${Math.round(perf.refreshHz)} Hz`
@@ -399,14 +395,19 @@ export function mountPanel({
     }
     $('pmSrc').textContent = label || 'OFF'
     $('pmBpm').textContent = a.bpm ? `${Math.round(a.bpm)} BPM` : '— BPM'
-    $('pmBass').style.width = Math.min(100, Math.round(a.bass * 100)) + '%'
-    $('pmMid').style.width = Math.min(100, Math.round(a.mid * 100)) + '%'
-    $('pmHigh').style.width = Math.min(100, Math.round(a.high * 100)) + '%'
-    $('pmKick').style.width = Math.min(100, Math.round(a.kick * 100)) + '%'
+    if (!mood) return
+    const k = mood.key
+    $('pmKey').textContent = k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting'
+    $('pmVA').textContent = `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`
+    $('pmHue').textContent = `${Math.round(mood.hue)}°`
+    pct($('pmLevel'), mood.level)
+    pct($('pmLo'), mood.bands[0]); pct($('pmMi'), mood.bands[1]); pct($('pmHi'), mood.bands[2])
+    const cols = window.__viz && window.__viz.mood ? (window.__viz.mood() || {}).colors : null
+    if (cols) for (let i = 0; i < swatch.length && i < cols.length; i++) swatch[i].style.background = cssRgb(cols[i])
   }
 
   sync()
-  return {sync, renderSamples, renderLayerTable, renderPresetList, updateMeters}
+  return {sync, renderSamples, renderPresetList, updateMeters}
 }
 
 function esc(s) {
