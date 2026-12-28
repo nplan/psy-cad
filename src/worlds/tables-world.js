@@ -2,7 +2,7 @@
 //  WORLD 3: TABLES — Infinite fly-through of numeric & formula spreadsheet sheets
 //  with a runtime exact 2D Euclidean Distance Transform (EDT) SDF glyph atlas.
 // =====================================================================================
-import {mat4Plane} from '../fly3d.js'
+import {mat4Plane, wrapPhase} from '../fly3d.js'
 
 const FIRST_CHAR = 32
 const LAST_CHAR = 126
@@ -378,38 +378,59 @@ function mul4(a, b) {
   return o
 }
 
-function pushGlyphs(glyphs, str, x0, x1, yBot, yTop, align, role, rowSeed, colSeed, alpha = 0.92, scale = 0.58) {
-  const h = (yTop - yBot) * scale
+const LIVE_SCALE = 0.62
+const LIVE_ALPHA = 0.96
+
+/** Characters that fit in a live cell (same metrics as writeGlyphs). */
+function liveMaxChars(cell) {
+  const adv = (cell.y1 - cell.y0) * LIVE_SCALE * 0.60
+  return Math.max(1, Math.floor(((cell.x1 - cell.x0) - 0.03) / Math.max(1e-4, adv)))
+}
+
+/**
+ * Write one cell's text into a preallocated Float32Array (12 floats per glyph),
+ * starting at glyph index n. Returns the new glyph count. No per-frame allocation.
+ */
+function writeGlyphs(out, n, str, cell) {
+  const {x0, x1, y0: yBot, y1: yTop, align, role, rowSeed, colSeed} = cell
+  const h = (yTop - yBot) * LIVE_SCALE
   const adv = h * 0.60
   const gw = h * 0.92
-  const maxChars = Math.max(1, Math.floor(((x1 - x0) - 0.03) / Math.max(1e-4, adv)))
-  const s = str.length > maxChars ? str.slice(0, maxChars) : str
-  const totalW = s.length * adv
+  const len = Math.min(str.length, cell.maxChars)
+  const totalW = len * adv
   let x = align === 1 ? (x1 - 0.02 - totalW) : (x0 + 0.02)
   const y = (yBot + yTop - h) * 0.5
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i)
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(i)
     if (code > FIRST_CHAR && code <= LAST_CHAR) {
       const idx = code - FIRST_CHAR
-      glyphs.push(
-        x - (gw - adv) * 0.5, y, gw, h,
-        (idx % ATLAS_COLS) / ATLAS_COLS, ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS, 1 / ATLAS_COLS, 1 / ATLAS_ROWS,
-        role, rowSeed, colSeed, alpha
-      )
+      const k = n * 12
+      out[k] = x - (gw - adv) * 0.5; out[k + 1] = y; out[k + 2] = gw; out[k + 3] = h
+      out[k + 4] = (idx % ATLAS_COLS) / ATLAS_COLS
+      out[k + 5] = ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS
+      out[k + 6] = 1 / ATLAS_COLS; out[k + 7] = 1 / ATLAS_ROWS
+      out[k + 8] = role; out[k + 9] = rowSeed; out[k + 10] = colSeed; out[k + 11] = LIVE_ALPHA
+      n++
     }
     x += adv
   }
+  return n
 }
 
-function liveText(cell, t) {
-  const v = cell.base + cell.amp * Math.sin(t * cell.rate + cell.phase)
+/** Live value text. `phase` is an integrated recalc phase, so knob changes never jump it. */
+function liveText(cell, phase) {
+  const v = cell.base + cell.amp * Math.sin(phase * cell.rate + cell.phase)
   if (cell.formula) {
-    const n = v.toFixed(cell.dec)
-    return cell.formula + ' ' + n
+    // Result first so the part that changes is never the part that gets truncated.
+    return v.toFixed(cell.dec) + ' ' + cell.formula
   }
   const n = Math.abs(v).toFixed(cell.dec)
   return (cell.signed ? (v >= 0 ? '+' : '-') : '') + n
 }
+
+// Deterministic per-sheet-instance offsets so each sheet's cursor and progress bar
+// run on their own phase (no synchronized marching, no jumps between stations).
+const instanceSeed = (k, s) => hash1(k * 4.17 + s * 1.31 + 0.5)
 
 export class TablesFlyWorld {
   constructor(fly) {
@@ -444,15 +465,29 @@ export class TablesFlyWorld {
       avgLinesPerSheet: Math.round(totalLines / poolSize),
       atlasSize: `${ATLAS_W}x${ATLAS_H}`,
     }
-    this.liveGlyphs = this.fly.createGlyphVAO(new Float32Array(12))
+    // One dynamic live-digit buffer per pooled sheet, sized for its worst case.
+    // Every visible sheet instance draws its live cells (no empty-then-full pop-in).
+    for (const sh of this.sheets) {
+      let cap = 0
+      for (const cell of sh.live) { cell.maxChars = liveMaxChars(cell); cap += cell.maxChars }
+      sh.liveCpu = new Float32Array(Math.max(1, cap) * 12)
+      sh.liveVao = this.fly.createDynamicGlyphVAO(cap)
+      sh.liveFrame = -1
+    }
     this.marker = this.fly.createQuadVAO(new Float32Array([0, 0, 0.03, 0.5, 0.5, 0, 3, 3, 0.4, 0.42]))
+    // Integrated phases (advanced by dt × speed each frame). Changing a speed knob
+    // changes the rate only, so values, cursor and progress never jump.
+    this.recalcPhase = 0
+    this.cursorPhase = 0
+    this.progressPhase = 0
+    this.frameNo = 0
     this.ready = true
   }
 
   render(ctx) {
     if (!this.ready) return
     const {gl} = this.fly
-    const {cfg, flyZ, camX, camY, frame} = ctx
+    const {cfg, flyZ, frame} = ctx
 
     const sheetGap = 2.55 * (cfg.tableSpacing ?? 1)
     const fogEnd = frame.fogEnd
@@ -461,7 +496,12 @@ export class TablesFlyWorld {
     const spots = density > 0.62
       ? [[-1.05, 0.62], [1.05, 0.62], [-1.05, -0.62], [1.05, -0.62]]
       : [[-0.95, 0], [0.95, 0]]
-    const time = ctx.time || 0
+    const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
+    const recalc = cfg.tableRecalc ?? 0.85
+    this.recalcPhase += dt * (0.28 + recalc * 0.55)
+    this.cursorPhase += dt * 0.55 * (cfg.tableCursor ?? 0.7)
+    this.progressPhase += dt * (0.45 + recalc * 0.35)
+    this.frameNo++
 
     const kMin = Math.floor((flyZ - 0.1) / sheetGap)
     const kMax = Math.floor((flyZ + fogEnd) / sheetGap)
@@ -475,19 +515,50 @@ export class TablesFlyWorld {
         const sh = this.sheets[(((k * 4 + s) % this.sheets.length) + this.sheets.length) % this.sheets.length]
         const offX = spots[s][0] * sc
         const offY = spots[s][1] * sc
-        const model = mat4Plane(offX, offY, -d, 0, sc, sc, 1)
+        // Camera-relative: a sheet at flight distance d sits at view z = flyZ - d.
+        const model = mat4Plane(offX, offY, flyZ - d, 0, sc, sc, 1)
         visible.push({sh, model, hueOff: k * 0.33 + s * 0.08, k, s})
       }
     }
 
-    // Pass 1: Translucent header / totals / active-cell highlight backing quads
+    // Pass 1: Translucent header / totals / active-cell highlight backing quads,
+    // then each sheet's own cell cursor and progress strip (quad program still bound).
     const pQuad = this.fly.progQuad
     this.fly.bindCommon(pQuad, tFrame)
     for (const v of visible) {
       gl.uniformMatrix4fv(pQuad.u.uModel, false, v.model)
-      gl.uniform1f(pQuad.u.uHue, frame.hue + v.hueOff)
+      gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.quads.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
+    }
+
+    if ((cfg.tableCursor ?? 0) > 0.02) {
+      gl.bindVertexArray(this.marker.vao)
+      for (const v of visible) {
+        const cells = v.sh.live
+        if (!cells || !cells.length) continue
+        const seed = instanceSeed(v.k, v.s)
+        const n = cells.length
+        const pos = ((this.cursorPhase + seed * n) % n + n) % n
+        const i0 = pos | 0
+        // Ease between cells so the cursor glides, then rests briefly on each cell.
+        const fr = pos - i0
+        const f = fr * fr * (3 - 2 * fr)
+        const a = cells[i0]
+        const b = cells[(i0 + 1) % n]
+        const x0 = a.x0 + (b.x0 - a.x0) * f
+        const x1 = a.x1 + (b.x1 - a.x1) * f
+        const y0 = a.y0 + (b.y0 - a.y0) * f
+        const y1 = a.y1 + (b.y1 - a.y1) * f
+        const local = mat4Plane((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.02, 0, Math.abs(x1 - x0), Math.abs(y1 - y0), 1)
+        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, local))
+        gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
+        const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + seed * 6.2831853)
+        const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
+        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
+      }
     }
 
     // Pass 2: Dense spreadsheet gridlines & double totals frame
@@ -495,36 +566,9 @@ export class TablesFlyWorld {
     this.fly.bindCommon(pLine, tFrame)
     for (const v of visible) {
       gl.uniformMatrix4fv(pLine.u.uModel, false, v.model)
-      gl.uniform1f(pLine.u.uHue, frame.hue + v.hueOff)
+      gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.lines.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.lines.count)
-    }
-
-    // Progress strip + cell cursor, in sheet space, on the nearest station only.
-    if (visible.length && (cfg.tableCursor ?? 0) > 0.02) {
-      const head = visible[0]
-      const cells = head.sh.live
-      if (cells && cells.length) {
-        const cursorSpeed = 0.55 * (cfg.tableCursor ?? 0.7)
-        const pos = ((time * cursorSpeed) % cells.length + cells.length) % cells.length
-        const i0 = pos | 0
-        const f = pos - i0
-        const a = cells[i0]
-        const b = cells[(i0 + 1) % cells.length]
-        const x0 = a.x0 + (b.x0 - a.x0) * f
-        const x1 = a.x1 + (b.x1 - a.x1) * f
-        const y0 = a.y0 + (b.y0 - a.y0) * f
-        const y1 = a.y1 + (b.y1 - a.y1) * f
-        const local = mat4Plane((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.02, 0, Math.abs(x1 - x0), Math.abs(y1 - y0), 1)
-        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(head.model, local))
-        gl.uniform1f(pQuad.u.uHue, frame.hue + head.hueOff + 0.4)
-        gl.bindVertexArray(this.marker.vao)
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-        const prog = (0.5 + 0.5 * Math.sin(time * (0.45 + (cfg.tableRecalc ?? 1) * 0.35)))
-        const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
-        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(head.model, bar))
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-      }
     }
 
     // Pass 3: static glyphs, full set (density chooses how many sheets, never which digits)
@@ -535,26 +579,28 @@ export class TablesFlyWorld {
     gl.uniform1i(pGlyph.u.uAtlas, 0)
     for (const v of visible) {
       gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
-      gl.uniform1f(pGlyph.u.uHue, frame.hue + v.hueOff)
+      gl.uniform1f(pGlyph.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.glyphs.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.glyphs.count)
     }
 
-    // Pass 4: rolling digits and formula results. One dynamic buffer, nearest sheets only.
-    const rate = 0.28 + (cfg.tableRecalc ?? 0.85) * 0.55
-    const liveCap = Math.min(visible.length, 4)
-    for (let i = 0; i < liveCap; i++) {
-      const v = visible[i]
-      const buf = []
-      for (const cell of v.sh.live) {
-        pushGlyphs(buf, liveText(cell, time * rate), cell.x0, cell.x1, cell.y0, cell.y1, cell.align, cell.role, cell.rowSeed, cell.colSeed, 0.96, 0.62)
+    // Pass 4: rolling digits and formula results on EVERY visible sheet.
+    // Each pooled sheet's text is rebuilt at most once per frame into its own
+    // preallocated buffer, then drawn for every instance that uses it.
+    for (const v of visible) {
+      const sh = v.sh
+      if (!sh.live.length) continue
+      if (sh.liveFrame !== this.frameNo) {
+        sh.liveFrame = this.frameNo
+        let n = 0
+        for (const cell of sh.live) n = writeGlyphs(sh.liveCpu, n, liveText(cell, this.recalcPhase), cell)
+        this.fly.writeGlyphs(sh.liveVao, sh.liveCpu, n)
       }
-      if (!buf.length) continue
-      this.fly.uploadGlyphs(this.liveGlyphs, new Float32Array(buf))
-      gl.bindVertexArray(this.liveGlyphs.vao)
+      if (!sh.liveVao.count) continue
+      gl.bindVertexArray(sh.liveVao.vao)
       gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
-      gl.uniform1f(pGlyph.u.uHue, frame.hue + v.hueOff)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.liveGlyphs.count)
+      gl.uniform1f(pGlyph.u.uHue, wrapPhase(frame.hue + v.hueOff))
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sh.liveVao.count)
     }
   }
 }

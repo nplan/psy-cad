@@ -51,6 +51,11 @@ export async function fetchPsyz(url) {
   }
 }
 
+// ---- Phase helpers ----
+const TAU_JS = Math.PI * 2
+/** Wrap a hue/phase angle into [0, 2π) in JS doubles before it reaches a float32 uniform. */
+export const wrapPhase = x => x - Math.floor(x / TAU_JS) * TAU_JS
+
 // ---- Column-major 4x4 matrix math for WebGL2 ----
 export function mat4Perspective(fovRad, aspect, near, far) {
   const f = 1.0 / Math.tan(fovRad * 0.5)
@@ -107,6 +112,9 @@ export function mat4Plane(tx, ty, tz, rotZ = 0, sx = 1, sy = 1, sz = 1) {
 const LINE_HELPERS = `
 #define TAU 6.28318530718
 uniform float uPulseCap;
+// Geometry is camera-relative (camera at z = 0). Patterns that should stay glued to
+// the world (hue bands, travelling beat wave) add the camera's world z back.
+uniform float uZOrigin;
 float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
 
 // Palette role selector (0..7) mapped cleanly to the 6 original Psy-CAD palettes
@@ -229,9 +237,10 @@ void main() {
   float fog = (1.0 - fogT) * (1.0 - fogT) * exp(-fogT * 1.85);
   float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
 
-  float hueP = uHue + wpos.x * 0.7 + wpos.y * 0.9 + wpos.z * 0.28 + aMeta.y * 1.3;
+  float wz = wpos.z + uZOrigin;
+  float hueP = uHue + wpos.x * 0.7 + wpos.y * 0.9 + wz * 0.28 + aMeta.y * 1.3;
   vec3 baseCol = roleColor(aMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
-  float accent = beatAccent(aMeta.y, wpos.z, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+  float accent = beatAccent(aMeta.y, wz, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
 
   vColor = baseCol * (0.78 + accent * 0.85);
   vCross = aCorner.y * (haloPx / max(0.5, corePx));
@@ -366,11 +375,12 @@ void main() {
 
   // Map subsystem 0..5 cleanly to palette roles
   float role = subsys < 0.5 ? 3.0 : (subsys < 1.5 ? 0.0 : (subsys < 2.5 ? 2.0 : (subsys < 3.5 ? 1.0 : (subsys < 4.5 ? 4.0 : 5.0))));
-  float hueP = uHue + atan(wpos.y, wpos.x) * 0.5 + wpos.z * 0.14 + subsys * 0.85;
+  float wz = wpos.z + uZOrigin;
+  float hueP = uHue + atan(wpos.y, wpos.x) * 0.5 + wz * 0.14 + subsys * 0.85;
   vec3 baseCol = roleColor(role, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
 
   // Calm beat-locked collision wavefront sweeping down the beamline
-  float accent = beatAccent(iMeta.y, wpos.z * 0.55, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+  float accent = beatAccent(iMeta.y, wz * 0.55, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
   // Restrained per-edge opacity so dense overlapping calorimeter & muon layers read like laser CAD blueprints
   float subAlpha = subsys < 0.5 ? 0.42 : (subsys < 1.5 ? 0.16 : (subsys < 2.5 ? 0.085 : (subsys < 3.5 ? 0.22 : (subsys < 4.5 ? 0.12 : 0.10))));
 
@@ -433,9 +443,10 @@ void main() {
   float fog = (1.0 - fogT * fogT) * exp(-fogT * 1.45);
   float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
 
-  float hueP = uHue + wp.x * 0.7 + wp.y * 0.9 + wp.z * 0.25 + iMeta.z * 1.2;
+  float wz = wp.z + uZOrigin;
+  float hueP = uHue + wp.x * 0.7 + wp.y * 0.9 + wz * 0.25 + iMeta.z * 1.2;
   vec3 baseCol = roleColor(iMeta.y, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
-  float accent = beatAccent(iMeta.z, wp.z, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
+  float accent = beatAccent(iMeta.z, wz, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
 
   vUV = aUnit * 1.15;
   vShape = iMeta.x;
@@ -534,7 +545,8 @@ void main() {
   float fog = (1.0 - fogT * fogT) * exp(-fogT * 1.4);
   float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
 
-  float hueP = uHue + wp.x * 0.45 + wp.y * 0.55 + wp.z * 0.22 + iMeta.z * 1.5;
+  float wz = wp.z + uZOrigin;
+  float hueP = uHue + wp.x * 0.45 + wp.y * 0.55 + wz * 0.22 + iMeta.z * 1.5;
   vec3 baseCol = roleColor(iMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
 
   // Beat-locked active row / column sweep across spreadsheet cells
@@ -542,7 +554,7 @@ void main() {
   float colAct = step(0.86, h11(floor(iMeta.z * 32.0) * 0.19 + floor(uBeatN * 0.5) * 1.73));
   float gate = smoothstep(0.06, 0.45, uDrive);
   float beatPulse = max(rowAct, colAct * 0.7) * exp(-uBeatPhase * 3.8) * gate * (0.65 + 0.35 * uKick) * uBeatWave;
-  float wave = pow(0.5 + 0.5 * cos(wp.z * 0.85 - uBeatTotal * TAU * 0.5), 3.0) * 0.35 * uBeatWave;
+  float wave = pow(0.5 + 0.5 * cos(wz * 0.85 - uBeatTotal * TAU * 0.5), 3.0) * 0.35 * uBeatWave;
   float boost = min(uPulseCap, beatPulse + wave);
 
   vTex = iGlyph.xy + vec2(aUnit.x, 1.0 - aUnit.y) * iGlyph.zw;
@@ -658,6 +670,7 @@ export class Fly3DContext {
     if (u.uKick) gl.uniform1f(u.uKick, frame.kick)
     if (u.uBeatWave) gl.uniform1f(u.uBeatWave, frame.beatWave)
     if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
+    if (u.uZOrigin) gl.uniform1f(u.uZOrigin, frame.zOrigin || 0)
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
     if (u.uC1) gl.uniform3fv(u.uC1, c[1])
@@ -751,6 +764,28 @@ export class Fly3DContext {
     gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
     gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.DYNAMIC_DRAW)
     obj.count = (floatData.length / 12) | 0
+  }
+
+  /** Allocate a dynamic glyph VAO with room for `capacity` glyphs (filled later with writeGlyphs). */
+  createDynamicGlyphVAO(capacity) {
+    const obj = this.createGlyphVAO(new Float32Array(Math.max(1, capacity) * 12))
+    const gl = this.gl
+    // Re-specify as DYNAMIC so drivers place it in a streaming-friendly heap.
+    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, obj.count * 12 * 4, gl.DYNAMIC_DRAW)
+    obj.capacity = obj.count
+    obj.count = 0
+    return obj
+  }
+
+  /** Overwrite the first `count` glyphs of a dynamic glyph VAO without reallocating. */
+  writeGlyphs(obj, floatData, count) {
+    if (!obj) return
+    const gl = this.gl
+    const n = Math.min(count, obj.capacity || count)
+    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, floatData, 0, n * 12)
+    obj.count = n
   }
 
   destroyVAO(obj) {

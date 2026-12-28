@@ -238,21 +238,18 @@ void main(){
 
 export const FS_TRAIL = COMMON + `
 uniform sampler2D uCur, uPrev;
-uniform float uDecay, uTrailShift, uIntensity, uBoardFade;
-uniform vec3 uBgTint;
+uniform float uDecay, uTrailShift, uIntensity, uBoardFade, uSoftCap;
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes;
   vec3 cur = texture(uCur, uv).rgb;
-  // Color-preserving luminance soft-cap so overlapping neon geometry NEVER blows out to white
-  float lum = dot(cur, vec3(0.2126, 0.7152, 0.0722));
-  if (lum > 1e-4) {
-    float capped = lum / (1.0 + lum * 0.78);
-    cur *= capped / lum;
+  // Stays linear HDR: the only tone map is in FS_COMP, so dense lines keep their
+  // contrast instead of being compressed twice toward grey. uSoftCap is only set
+  // when the GPU has no float render targets (RGBA8 would clip at 1.0).
+  if (uSoftCap > 0.5) {
+    float lum = dot(cur, vec3(0.2126, 0.7152, 0.0722));
+    if (lum > 1e-4) cur *= (lum / (1.0 + lum * 0.78)) / lum;
   }
-  // Subtle deep cosmic center glow for 3D depth perception
-  vec2 c = uv - 0.5;
-  float rad = exp(-dot(c, c) * 6.0);
-  cur += uBgTint * rad * 0.032;
+  // Background stays pure black: no ambient centre glow.
   cur *= uIntensity * uBoardFade;
   vec3 prev = texture(uPrev, uv).rgb * uDecay;
   prev = mix(prev, prev.brg, uTrailShift);
@@ -263,6 +260,9 @@ export const FS_BRIGHT = COMMON + `
 uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uThr;
 void main(){ vec2 uv = gl_FragCoord.xy/uRes;
   vec3 c = .25*(texture(uSrc, uv+uTexel*vec2(-1,-1)).rgb + texture(uSrc, uv+uTexel*vec2(1,-1)).rgb + texture(uSrc, uv+uTexel*vec2(-1,1)).rgb + texture(uSrc, uv+uTexel*vec2(1,1)).rgb);
+  // The feedback buffer is linear HDR now; gently compress (hue-preserving) so piled-up
+  // lines feed the bloom about as much as before instead of washing the frame out.
+  c /= 1. + max(max(c.r, c.g), c.b) * .6;
   o = vec4(max(c-uThr, 0.), 1.); }`
 
 export const FS_BLUR = COMMON + `
@@ -275,7 +275,18 @@ void main(){ vec2 uv = gl_FragCoord.xy/uRes;
 
 export const FS_COMP = COMMON + `
 uniform sampler2D uFb, uB1, uB2;
-uniform float uChroma, uExposure, uSaturation, uTime, uGlitch, uKick, uBloom, uGrain, uScanlines, uVignette;
+uniform float uChroma, uExposure, uSaturation, uTime, uGlitch, uHalo, uBloom, uGrain, uVignette;
+
+// Single tone map. Mostly hue-preserving (compress the brightest channel, scale the
+// others with it) so saturated neon stays saturated where lines pile up, with a
+// little per-channel roll-off mixed in so the hottest cores still glow toward white.
+vec3 toneMap(vec3 x){
+  float m = max(max(x.r, x.g), x.b);
+  vec3 hue = x * ((1. - exp(-m)) / max(m, 1e-5));
+  vec3 per = 1. - exp(-x);
+  return mix(hue, per, .22);
+}
+
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes, c = uv - .5;
   float r2 = dot(c, c);
@@ -283,14 +294,17 @@ void main(){
   vec2 off = normalize(c + 1e-5) * ch;
   vec3 col = vec3(texture(uFb, uv + off).r, texture(uFb, uv).g, texture(uFb, uv - off).b);
   vec3 bl = texture(uB1, uv).rgb + texture(uB2, uv).rgb * 1.05;
-  col += bl * (1. + .24 * uKick) * uBloom;
+  // Beat halo: a soft, rate-limited bloom swell around lit lines only. Bloom comes
+  // from geometry, so black stays black and the frame never flashes as a whole.
+  col += bl * (1. + .22 * uHalo) * uBloom;
   if (uGlitch > .05) col *= 1. + uGlitch * .45;
-  col = 1. - exp(-col * uExposure);
+  col = toneMap(col * uExposure);
   float lum = dot(col, vec3(.2126, .7152, .0722));
   col = mix(vec3(lum), col, uSaturation);
   float vig = smoothstep(1.25, .26, length(c * vec2(1., 1.08)) * 1.12);
   col *= mix(1., vig, uVignette);
-  col *= 1. - uScanlines * (.045 - .045 * sin(gl_FragCoord.y * 1.7));
-  col += (h21(gl_FragCoord.xy + fract(uTime * 9.) * 91.) - .5) * .045 * uGrain;
-  o = vec4(max(col, 0.), 1.);
+  // Fine grain on lit pixels only, so empty space stays pure black.
+  float lit = smoothstep(.0, .08, lum);
+  col += (h21(gl_FragCoord.xy + fract(uTime * 9.) * 91.) - .5) * .045 * uGrain * lit;
+  o = vec4(clamp(col, 0., 1.), 1.);
 }`

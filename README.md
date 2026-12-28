@@ -8,7 +8,7 @@ Open `index.html` over HTTP so the lazy-loaded `data/*.bin` assets can load. Nee
 
 ## Worlds
 
-The app opens on the Voron 2.4r2 assembly. The other worlds are in the CAD type pill, and each world's binary is fetched the first time you select it.
+The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill, and each world's binary is fetched the first time you select it.
 
 1. **PCB** — CERN WREN-V, a 12-layer KiCad board (CERN-OHL-W-2.0). Tracks, pour outlines, pads, silk, and via columns. Through-via columns run continuously from one board repeat into the next. `public/data/wren-v.bin` is about 412 KB.
 2. **Mechanical** — exact B-rep edges from an open STEP assembly, tessellated offline with OpenCascade (circles, arcs, and lines, not triangle soup). Two models:

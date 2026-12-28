@@ -39,6 +39,7 @@ export function mountPanel({
 
     <div class="p-meters" id="pMeters">
       <div class="p-m-top"><span id="pmSrc">OFF</span><span id="pmBpm">— BPM</span></div>
+      <div class="p-m-top p-m-perf" title="Frame rate · display refresh · render scale · render size"><span id="pmFps">— FPS</span><span id="pmRes">—</span></div>
       <div class="p-bars">
         <label><span>B</span><i><b id="pmBass"></b></i></label>
         <label><span>M</span><i><b id="pmMid"></b></i></label>
@@ -390,8 +391,12 @@ export function mountPanel({
     handleImportText(text)
   })
 
-  function updateMeters(a, label) {
+  function updateMeters(a, label, perf) {
     if (!document.body.classList.contains('panel')) return
+    if (perf) {
+      $('pmFps').textContent = `${Math.round(perf.fps)} FPS · ${Math.round(perf.refreshHz)} Hz`
+      $('pmRes').textContent = `${Math.round(perf.quality * 100)}% · ${perf.w}×${perf.h}`
+    }
     $('pmSrc').textContent = label || 'OFF'
     $('pmBpm').textContent = a.bpm ? `${Math.round(a.bpm)} BPM` : '— BPM'
     $('pmBass').style.width = Math.min(100, Math.round(a.bass * 100)) + '%'

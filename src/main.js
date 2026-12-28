@@ -1,7 +1,8 @@
 // =====================================================================================
 //  MAIN — Psy-CAD v3 infinite 3D fly-through.
 //  Camera speed, sway, roll and FOV come only from knobs. Music drives glow,
-//  colour and brightness, with beat-locked pulses under the pulse cap.
+//  colour and brightness, with beat-locked pulses under the pulse cap and one
+//  soft, rate-limited beat halo. Rendering is camera-relative (eye at z = 0).
 // =====================================================================================
 import {AudioEngine} from './audio.js'
 import {Scene} from './scene.js'
@@ -160,7 +161,18 @@ const S = {
   flyZ: 0.4, flyVel: 0, swayPhase: 0, rollPhase: 0, beatTotal: 0,
   hue: 0, glitch: 0, manualGlitch: 0,
   boardFade: 0, boardFadeTarget: 1,
+  // Soft beat halo: one rate-limited swell (attack 12 ms, release 220 ms, >= 450 ms apart)
+  halo: 0, haloStrength: 0, lastHaloT: -1e9,
+  dt: 1 / 60,
 }
+
+const TAU = Math.PI * 2
+const wrap = (x, p) => x - Math.floor(x / p) * p
+const HALO_MIN_GAP = 0.45
+const HALO_ATTACK = 0.012
+const HALO_RELEASE = 0.22
+const HALO_HOLD = 0.03
+const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function screenAspect() {
   if (scene && scene.RW > 0 && scene.RH > 0) return scene.RW / scene.RH
@@ -200,6 +212,19 @@ function update(dt, audioDt = dt) {
   const bpmHz = raw.bpm > 55 ? (raw.bpm / 60) : (cfg.tempoPrior / 60)
   S.beatTotal += dt * bpmHz
 
+  // Beat halo. Predicted beats when the tempo is locked, strong onsets otherwise,
+  // never closer than HALO_MIN_GAP. Off-beat onsets no longer reach the whole frame.
+  const tempoLocked = raw.bpm > 55
+  const trigger = tempoLocked ? !!raw.beat : (raw.onset >= 0.7 && raw.drive > 0.3)
+  if (trigger && !reducedMotion && S.t - S.lastHaloT >= HALO_MIN_GAP) {
+    S.lastHaloT = S.t
+    S.haloStrength = clamp(cfg.beatPunch, 0, 2) * (tempoLocked ? 1 : clamp(raw.onset, 0, 1))
+  }
+  const haloTarget = (S.t - S.lastHaloT) < HALO_HOLD ? S.haloStrength : 0
+  const haloTau = haloTarget > S.halo ? HALO_ATTACK : HALO_RELEASE
+  S.halo += (haloTarget - S.halo) * (1 - Math.exp(-dt / haloTau))
+  const halo = S.halo * S.smoothDrive
+
   const gTarget = S.manualGlitch > 0 ? 1 : 0
   S.manualGlitch = Math.max(0, S.manualGlitch - dt)
   S.glitch += (gTarget - S.glitch) * clamp(dt * (gTarget > S.glitch ? 9 : 2.6), 0, 1)
@@ -215,24 +240,24 @@ function update(dt, audioDt = dt) {
   S.rollPhase += dt * 0.16 * cfg.flyRoll
 
   S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 2.2 : 5.0), 0, 1)
-  return {raw, drive, bass, mid, high, kick, energy}
+  S.dt = dt
+  return {raw, drive, bass, mid, high, kick, halo, energy, dt}
 }
 
 function render(a) {
   if (!board) return
-  const {raw, mid, high, kick} = a
+  const {raw, mid, high, halo, dt} = a
   const bright = cfg.musicBright ?? 0
   const post = {
-    uChroma: cfg.chroma * 0.45 * (1 + 0.18 * kick + 0.15 * high),
+    uChroma: cfg.chroma * 0.45,
     uExposure: cfg.exposure,
     uSaturation: cfg.saturation,
-    uTime: S.t,
+    uTime: wrap(S.t, 1000),
     uGlitch: S.glitch,
-    uKick: Math.min(1.0, kick),
+    uHalo: Math.min(1.0, halo),
     uBloom: cfg.bloom,
     uBloomThr: cfg.bloomThreshold,
     uGrain: cfg.grain,
-    uScanlines: cfg.scanlines,
     uVignette: cfg.vignette,
   }
 
@@ -247,41 +272,49 @@ function render(a) {
   const bank = Math.sin(S.rollPhase) * 0.18 * cfg.flyRoll
   const up = [Math.sin(bank), Math.cos(bank), 0]
   const fovRad = clamp(cfg.flyFov, 32, 98) * Math.PI / 180
-  const view = mat4LookAt([camX, camY, -S.flyZ], [lookX, lookY, -S.flyZ - 4.5], up)
+  // Camera-relative rendering: the eye stays at z = 0 and every world places its
+  // geometry at (worldZ - cameraZ), computed in JS doubles. Float32 vertex maths on
+  // the GPU then never sees large coordinates, so hours of flight cannot jitter.
+  const view = mat4LookAt([camX, camY, 0], [lookX, lookY, -4.5], up)
   const proj = mat4Perspective(fovRad, sA, 0.05, 120.0)
 
-  const baseFogEnd = isMech ? 3.8 : isTables ? 7.4 : 5.4
+  const baseFogEnd = isMech ? 6.2 : isTables ? 7.4 : 7.8
   const fogEnd = baseFogEnd / Math.max(0.25, cfg.flyFog)
   const frame = {
     view, proj, w: scene.RW, h: scene.RH,
     lineWidth: cfg.flyLineWidth,
     glow: cfg.flyGlow,
-    fogStart: fogEnd * 0.12,
+    fogStart: fogEnd * (isTables ? 0.12 : 0.18),
     fogEnd,
     nearFade0: 0.12,
     nearFade1: 0.52,
-    hue: cfg.hueShift + S.hue,
+    // Colour patterns that follow world z add this back; small float error there is invisible.
+    zOrigin: -S.flyZ,
+    hue: wrap(cfg.hueShift + S.hue, TAU),
     beatPhase: raw.beatPhase,
-    beatTotal: S.beatTotal,
-    beatN: raw.beatCount,
+    // Wrapped on an even period so the 2-beat travelling wave and hashes stay continuous
+    beatTotal: wrap(S.beatTotal, 1024),
+    beatN: wrap(raw.beatCount || 0, 1024),
     drive: S.smoothDrive,
-    kick: Math.min(1.0, kick),
+    kick: Math.min(1.0, halo),
     beatWave: cfg.musicGlow ?? 0,
     pulseCap: cfg.pulseCap ?? 0.62,
     colors: [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via],
   }
+  // Trails decay per second, not per frame: 120 Hz ProMotion matches 60 Hz.
+  const frames60 = clamp(dt, 0, 0.1) * 60
+  const decay60 = clamp(cfg.trails * 0.88, 0, 0.88)
   const trailU = {
-    uDecay: clamp(cfg.trails * 0.88, 0, 0.88),
-    uTrailShift: cfg.trailShift,
+    uDecay: Math.pow(decay60, frames60),
+    uTrailShift: 1 - Math.pow(1 - clamp(cfg.trailShift, 0, 0.99), frames60),
     uIntensity: cfg.intensity * (1 + bright * S.smoothDrive * 0.22),
     uBoardFade: S.boardFade,
-    uBgTint: pal.inA,
   }
   scene.render3D((w, h) => {
     frame.w = w; frame.h = h
     board.world.render({
-      cfg, flyZ: S.flyZ, camX, camY, time: S.t,
-      bass: S.smoothBass, mid, high, kick, drive: S.smoothDrive, frame,
+      cfg, flyZ: S.flyZ, camX, camY, time: S.t, dt,
+      bass: S.smoothBass, mid, high, kick: halo, drive: S.smoothDrive, frame,
     })
   }, trailU, post)
 }
@@ -292,13 +325,75 @@ let fly3d
 let quality = 1
 let renderHeld = false
 
+// Render resolution: up to DPR 2 (Retina) and ~3.5 MP, then the adaptive scaler.
+const MAX_DPR = 2
+const MAX_PIXELS = 3.5e6
+const Q_MIN = 0.55
+
 function resize() {
-  const dpr = CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
+  const dpr = CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, MAX_DPR)
   let w = Math.max(2, Math.round(innerWidth * dpr * quality))
   let h = Math.max(2, Math.round(innerHeight * dpr * quality))
-  const cap = 2.2e6, ar = w * h
-  if (ar > cap) { const k = Math.sqrt(cap / ar); w = Math.round(w * k); h = Math.round(h * k) }
+  const ar = w * h
+  if (ar > MAX_PIXELS) { const k = Math.sqrt(MAX_PIXELS / ar); w = Math.round(w * k); h = Math.round(h * k) }
   scene.resize(w, h)
+}
+
+// Adaptive quality. rAF is vsync-locked, so a fixed "< 14.5 ms" test can never pass
+// on a 60 Hz screen. Instead estimate the display's own frame interval (a low
+// percentile of recent frame times) and compare against it:
+//   - consistently slower than ~1.2 refresh intervals  -> step quality down
+//   - holding refresh for two windows in a row          -> step back up,
+//     but not above the level that failed recently (ceiling expires after 20 s).
+const FT_RING = new Float32Array(120)
+let ftIdx = 0, ftFilled = 0
+let refreshMs = 16.67
+let goodWindows = 0
+let qCeiling = 1, qCeilingUntil = 0
+
+function noteFrameTime(ms) {
+  FT_RING[ftIdx] = ms
+  ftIdx = (ftIdx + 1) % FT_RING.length
+  if (ftFilled < FT_RING.length) ftFilled++
+}
+
+function estimateRefresh() {
+  if (ftFilled < 30) return refreshMs
+  const s = Array.from(FT_RING.subarray(0, ftFilled)).sort((a, b) => a - b)
+  const p10 = s[Math.floor(s.length * 0.1)]
+  // Real displays run at >= 60 Hz (90/120/144 Hz are fine too). Capping at ~60 Hz
+  // stops a GPU that is stuck at a steady 30 fps from passing as a "30 Hz display".
+  return clamp(p10, 4, 16.9)
+}
+
+function adaptQuality(now) {
+  refreshMs = estimateRefresh()
+  if (now > qCeilingUntil) qCeiling = 1
+  if (ftAvg > refreshMs * 1.2 && quality > Q_MIN) {
+    qCeiling = quality
+    qCeilingUntil = now + 20000
+    quality = Math.max(Q_MIN, quality * 0.88)
+    goodWindows = 0
+    resize()
+  } else if (ftAvg < refreshMs * 1.06) {
+    if (++goodWindows >= 2 && quality < Math.min(1, qCeiling * 0.999)) {
+      quality = Math.min(1, qCeiling * 0.999, quality / 0.92)
+      goodWindows = 0
+      resize()
+    }
+  } else {
+    goodWindows = 0
+  }
+}
+
+function perfInfo() {
+  return {
+    fps: 1000 / Math.max(1, ftAvg),
+    refreshHz: 1000 / Math.max(1, refreshMs),
+    quality,
+    w: scene ? scene.RW : 0,
+    h: scene ? scene.RH : 0,
+  }
 }
 
 let last = performance.now(), ftAvg = 16.6, perfT = 0, meterTick = 0
@@ -308,13 +403,16 @@ function frame(now) {
   if (!renderHeld) {
     const a = update(dt, Math.min(0.5, rawDt))
     render(a)
-    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label)
-    ftAvg = lerp(ftAvg, rawDt * 1000, 0.08)
+    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo())
+    // Ignore long stalls (tab switches) so they do not count as slow frames.
+    if (rawDt < 0.25) {
+      noteFrameTime(rawDt * 1000)
+      ftAvg = lerp(ftAvg, rawDt * 1000, 0.08)
+    }
     perfT += dt
     if (perfT > 2.5) {
       perfT = 0
-      if (ftAvg > 19.5 && quality > 0.6) { quality = Math.max(0.6, quality * 0.88); resize() }
-      else if (ftAvg < 14.5 && quality < 1) { quality = Math.min(1, quality / 0.92); resize() }
+      if (!CAPTURE) adaptQuality(now)
     }
   }
   requestAnimationFrame(frame)
@@ -415,8 +513,9 @@ window.__viz = {
     const a = update(dt, dt)
     audioOverride = null
     render(a)
-    if (panel) panel.updateMeters(a.raw, audio.label)
+    if (panel) panel.updateMeters(a.raw, audio.label, perfInfo())
   },
+  perf: () => perfInfo(),
   holdRender(on) { renderHeld = !!on },
   grab(quality = 0.92) { return canvas.toDataURL('image/jpeg', quality) },
   setPalette(id) { applyPalette(id); saveConfig(cfg); panel && panel.sync() },

@@ -14,6 +14,7 @@ export class Scene {
     this.gl = gl
     const half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
     this.FMT = half ? {i: gl.RGBA16F, t: gl.HALF_FLOAT} : {i: gl.RGBA8, t: gl.UNSIGNED_BYTE}
+    this.hdr = !!half
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE)
     this.P = {
       scene: this.prog(FS_SCENE),
@@ -176,7 +177,8 @@ export class Scene {
       gl.uniform1f(u.uTrailShift, trailU.uTrailShift)
       gl.uniform1f(u.uIntensity, trailU.uIntensity)
       gl.uniform1f(u.uBoardFade, trailU.uBoardFade)
-      gl.uniform3fv(u.uBgTint, trailU.uBgTint)
+      // HDR targets keep linear light; only an RGBA8 fallback needs the old soft cap.
+      gl.uniform1f(u.uSoftCap, this.hdr ? 0 : 1)
     })
     this.cur ^= 1
 

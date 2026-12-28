@@ -96,18 +96,17 @@ export const KNOB_GROUPS = [
       {key: 'flyGlow',        label: 'Line glow',       min: 0.0,  max: 2.0,  step: 0.05,  def: 0.72},
       {key: 'flySway',        label: 'Camera sway',     min: 0.0,  max: 2.0,  step: 0.05,  def: 0.62},
       {key: 'flyRoll',        label: 'Camera bank',     min: 0.0,  max: 2.0,  step: 0.05,  def: 0.40},
-      {key: 'exposure',       label: 'Exposure',        min: 0.5,  max: 2.5,  step: 0.05,  def: 1.22},
-      {key: 'bloomThreshold', label: 'Exposure clamp',  min: 0.0,  max: 0.8,  step: 0.02,  def: 0.18},
+      {key: 'exposure',       label: 'Exposure',        min: 0.5,  max: 2.5,  step: 0.05,  def: 1.10},
+      {key: 'bloomThreshold', label: 'Bloom threshold', min: 0.0,  max: 0.8,  step: 0.02,  def: 0.22},
       {key: 'intensity',      label: 'Intensity',       min: 0.2,  max: 2.2,  step: 0.05,  def: 0.92},
-      {key: 'saturation',     label: 'Saturation',      min: 0.2,  max: 2.0,  step: 0.05,  def: 1.08},
+      {key: 'saturation',     label: 'Saturation',      min: 0.2,  max: 2.0,  step: 0.05,  def: 1.14},
       {key: 'hueShift',       label: 'Hue phase',       min: 0,    max: 6.28, step: 0.05,  def: 0.0},
       {key: 'hueDrift',       label: 'Hue drift',       min: 0,    max: 2.0,  step: 0.05,  def: 0.22},
       {key: 'trails',         label: 'Trails',          min: 0,    max: 0.96, step: 0.02,  def: 0.34},
       {key: 'trailShift',     label: 'Trail hue shift', min: 0,    max: 0.20, step: 0.005, def: 0.012, fmt: v => v.toFixed(3)},
       {key: 'bloom',          label: 'Bloom',           min: 0,    max: 2.0,  step: 0.05,  def: 0.58},
-      {key: 'grain',          label: 'Film grain',      min: 0,    max: 2.0,  step: 0.05,  def: 0.48},
-      {key: 'scanlines',      label: 'Scanlines',       min: 0,    max: 1.0,  step: 0.02,  def: 0.12},
-      {key: 'vignette',       label: 'Vignette',        min: 0,    max: 1.0,  step: 0.05,  def: 0.35},
+      {key: 'grain',          label: 'Film grain',      min: 0,    max: 2.0,  step: 0.05,  def: 0.15},
+      {key: 'vignette',       label: 'Vignette',        min: 0,    max: 1.0,  step: 0.05,  def: 0.22},
     ],
   },
 ]
@@ -115,12 +114,19 @@ export const KNOB_GROUPS = [
 export const ALL_KNOBS = KNOB_GROUPS.flatMap(g => g.knobs)
 export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 
+// v4 (Phase A+B): single tone-map pass, joyful grade, PCB as the starting world.
+export const CONFIG_VERSION = 4
+
+// The tone curve changed in v4, so saved grade values from older configs no longer
+// mean the same thing. Those keys fall back to the new defaults once.
+const GRADE_KEYS_V4 = ['exposure', 'saturation', 'bloomThreshold', 'grain', 'vignette']
+
 function buildDefaults() {
   const d = {
-    version: 3,
+    version: CONFIG_VERSION,
     palette: 'neon',
-    cadType: 'mech',
-    sampleId: 'mech-voron',
+    cadType: 'pcb3d',
+    sampleId: 'wren-v',
     textureRes: 3072,
     layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   }
@@ -183,6 +189,13 @@ function migrateRaw(raw) {
   copy('flyBeatWave', ['musicGlow'])
   if (typeof src.cadType === 'string' && LEGACY_TYPES[src.cadType]) src.cadType = LEGACY_TYPES[src.cadType]
   if (typeof src.sampleId === 'string' && src.sampleId.startsWith('cern')) src.sampleId = 'mech-voron'
+  const ver = Number(src.version) || 0
+  if (ver < 4) {
+    for (const k of GRADE_KEYS_V4) delete src[k]
+    // Start on the PCB world once after the upgrade; later choices are remembered again.
+    delete src.cadType
+    delete src.sampleId
+  }
   return src
 }
 
@@ -206,14 +219,14 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
       if (v !== undefined) cfg[knob.key] = clamp(v, knob.min, knob.max)
     }
   }
-  cfg.version = 3
+  cfg.version = CONFIG_VERSION
   return cfg
 }
 
 /** Produce a clean, deterministic JSON-ready snapshot of all current settings. */
 export function serializeConfig(cfg) {
   const out = {
-    version: 3,
+    version: CONFIG_VERSION,
     palette: cfg.palette,
     cadType: cfg.cadType,
     sampleId: cfg.sampleId,

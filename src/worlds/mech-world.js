@@ -2,7 +2,7 @@
 //  WORLD: MECHANICAL — exact B-rep edges from an open STEP assembly (MCH3),
 //  repeated as an infinite assembly line. Motion knobs live in main.js.
 // =====================================================================================
-import {fetchPsyz, mat4Plane} from '../fly3d.js'
+import {fetchPsyz, mat4Plane, wrapPhase} from '../fly3d.js'
 
 const KINDS = {
   voron: {
@@ -109,7 +109,8 @@ export class MechFlyWorld {
     gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * 0.85)
     gl.bindVertexArray(this.vao.vao)
     for (let k = kMin; k <= kMax; k++) {
-      const z0 = -k * period
+      // Camera-relative: the copy at flight distance k·period sits at view z = flyZ - k·period.
+      const z0 = flyZ - k * period
       const nearDist = k * period - this.length * 0.5 - flyZ
       const farDist = k * period + this.length * 0.5 - flyZ
       if (farDist < -0.35 || nearDist > fogEnd) continue
@@ -120,7 +121,7 @@ export class MechFlyWorld {
       const oy = Math.cos(k * 0.6) * explode * 0.28
       const model = mat4Plane(ox, oy, z0, spin, sx, sy, 1)
       gl.uniformMatrix4fv(pLine.u.uModel, false, model)
-      gl.uniform1f(pLine.u.uHue, frame.hue + k * 0.31)
+      gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + k * 0.31))
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count)
     }
   }

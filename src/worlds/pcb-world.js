@@ -2,7 +2,7 @@
 //  WORLD 1: PCB — Infinite 3D fly-through of CERN WREN-V (12 copper layers + 4.9k vias)
 //  Lazy-loads data/wren-v.bin (477 KB deflated), pre-baked from KiCad 9 vme-wren.kicad_pcb.
 // =====================================================================================
-import {fetchPsyz, mat4Plane} from '../fly3d.js'
+import {fetchPsyz, mat4Plane, wrapPhase} from '../fly3d.js'
 
 const hash1 = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453123; return s - Math.floor(s) }
 
@@ -249,7 +249,7 @@ export class PcbFlyWorld {
   render(ctx) {
     if (!this.ready) return
     const {gl} = this.fly
-    const {cfg, flyZ, camX, camY, frame} = ctx
+    const {cfg, flyZ, frame} = ctx
     const L = cfg.layers
 
     const layerGap = 0.46 * (cfg.pcbSpacing ?? 1)
@@ -268,11 +268,17 @@ export class PcbFlyWorld {
     const pLine = this.fly.progLine
     const pQuad = this.fly.progQuad
 
+    // Camera-relative placement: a plane at flight distance d sits at view z = flyZ - d.
+    // Computed in JS doubles, so the float32 model matrix only ever holds small numbers.
+    const zRel = d => flyZ - d
+    // Every repeat shares one frame (no flip, rotation, or offset) so via columns stay collinear.
+    const plane = (d, zScale = 1) => mat4Plane(0, 0, zRel(d), 0, 1, 1, zScale)
+
     const drawLines = (vaoObj, model, frac = 1.0, hueExtra = 0) => {
       if (!vaoObj || !vaoObj.count) return
       const n = Math.max(1, Math.floor(vaoObj.count * frac))
       gl.uniformMatrix4fv(pLine.u.uModel, false, model)
-      gl.uniform1f(pLine.u.uHue, frame.hue + hueExtra)
+      gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + hueExtra))
       gl.bindVertexArray(vaoObj.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n)
     }
@@ -281,7 +287,7 @@ export class PcbFlyWorld {
       if (!vaoObj || !vaoObj.count) return
       const n = Math.max(1, Math.floor(vaoObj.count * frac))
       gl.uniformMatrix4fv(pQuad.u.uModel, false, model)
-      gl.uniform1f(pQuad.u.uHue, frame.hue + hueExtra)
+      gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + hueExtra))
       gl.bindVertexArray(vaoObj.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n)
     }
@@ -291,44 +297,34 @@ export class PcbFlyWorld {
 
     for (let k = kMin; k <= kMax; k++) {
       const stackD0 = k * stackPeriod // positive distance along flight path
-      // One shared frame for every repeat so via columns stay collinear forever.
-      const flipX = 1
-      const flipY = 1
-      const revStack = false
-      const rotZ = 0
-      const offX = 0
-      const offY = 0
       const hueOff = k * 0.37
 
       // Continuous via tunnels. Always the full set — width/brightness only, never a subset.
+      // Via z is authored in layer-index units, so the model scales z by -layerGap.
       if (L.drill && viaScale > 0.02 && this.viasCols) {
         const dEnd = stackD0 + stackPeriod
         if (dEnd > flyZ - 0.2 && stackD0 < flyZ + fogEnd) {
-          const zStart = -stackD0
-          const zStep = -layerGap
-          const viaModel = mat4Plane(offX, offY, zStart, rotZ, flipX, flipY, zStep)
           gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * (0.55 + 0.45 * Math.min(viaScale, 1.6)))
-          drawLines(this.viasCols, viaModel, 1, hueOff + 0.25)
+          drawLines(this.viasCols, plane(stackD0, -layerGap), 1, hueOff + 0.25)
           gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth)
         }
       }
 
       // Silkscreen planes just outside F.Cu and B.Cu
       if (L.silk) {
-        const dTopSilk = stackD0 + (revStack ? stackSpan + 0.16 * layerGap : -0.16 * layerGap)
+        const dTopSilk = stackD0 - 0.16 * layerGap
         if (dTopSilk > flyZ - 0.1 && dTopSilk < flyZ + fogEnd && this.silkTop) {
-          drawLines(this.silkTop, mat4Plane(offX, offY, -dTopSilk, rotZ, flipX, flipY, 1), density * 0.9, hueOff)
+          drawLines(this.silkTop, plane(dTopSilk), density * 0.9, hueOff)
         }
-        const dBotSilk = stackD0 + (revStack ? -0.16 * layerGap : stackSpan + 0.16 * layerGap)
+        const dBotSilk = stackD0 + stackSpan + 0.16 * layerGap
         if (dBotSilk > flyZ - 0.1 && dBotSilk < flyZ + fogEnd && this.silkBot) {
-          drawLines(this.silkBot, mat4Plane(offX, offY, -dBotSilk, rotZ, flipX, flipY, 1), density * 0.9, hueOff)
+          drawLines(this.silkBot, plane(dBotSilk), density * 0.9, hueOff)
         }
       }
 
       // All 12 copper layers stacked along -Z
       for (let li = 0; li < this.layers.length; li++) {
-        const zSlot = revStack ? (11 - li) : li
-        const dLayer = stackD0 + zSlot * layerGap
+        const dLayer = stackD0 + li * layerGap
         if (dLayer < flyZ - 0.08 || dLayer > flyZ + fogEnd) continue
 
         const isTop = li === 0, isBot = li === 11
@@ -337,7 +333,7 @@ export class PcbFlyWorld {
         if (!isTop && !isBot && !L.inner) continue
 
         const layer = this.layers[li]
-        const model = mat4Plane(offX, offY, -dLayer, rotZ, flipX, flipY, 1)
+        const model = plane(dLayer)
         const layerHue = hueOff + li * 0.14
 
         if (layer.tracks) drawLines(layer.tracks, model, density, layerHue)
@@ -353,33 +349,24 @@ export class PcbFlyWorld {
       this.fly.bindCommon(pQuad, frame)
       for (let k = kMin; k <= kMax; k++) {
         const stackD0 = k * stackPeriod
-        const flipX = 1
-        const flipY = 1
-        const revStack = false
-        const rotZ = 0
-        const offX = 0
-        const offY = 0
         const hueOff = k * 0.37
 
         if (L.pads) {
           for (const li of [0, 11]) {
             if (li === 0 && !L.top) continue
             if (li === 11 && !L.bottom) continue
-            const zSlot = revStack ? (11 - li) : li
-            const dLayer = stackD0 + zSlot * layerGap
+            const dLayer = stackD0 + li * layerGap
             if (dLayer < flyZ - 0.08 || dLayer > flyZ + fogEnd) continue
             const layer = this.layers[li]
             if (layer && layer.pads) {
-              drawQuads(layer.pads, mat4Plane(offX, offY, -dLayer, rotZ, flipX, flipY, 1), density, hueOff + li * 0.14)
+              drawQuads(layer.pads, plane(dLayer), density, hueOff + li * 0.14)
             }
           }
         }
         if (L.drill && viaScale > 0.02 && this.viaRingsTop) {
           const dEnd = stackD0 + stackSpan
           if (dEnd > flyZ - 0.1 && stackD0 < flyZ + fogEnd) {
-            const zStart = revStack ? -(stackD0 + stackSpan) : -stackD0
-            const zStep = revStack ? layerGap : -layerGap
-            const viaModel = mat4Plane(offX, offY, zStart, rotZ, flipX, flipY, zStep)
+            const viaModel = plane(stackD0, -layerGap)
             drawQuads(this.viaRingsTop, viaModel, 1, hueOff + 0.25)
             drawQuads(this.viaRingsBot, viaModel, 1, hueOff + 0.25)
           }

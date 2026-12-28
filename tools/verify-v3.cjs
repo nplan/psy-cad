@@ -196,7 +196,7 @@ function sampleAt(samples, t) {
   await page.waitForFunction(() => window.__viz && window.__viz.ready)
 
   console.log('Lazy-load check on boot -> fetched:', JSON.stringify(fetched))
-  if (!fetched.includes('/data/mech-voron.bin') || fetched.includes('/data/wren-v.bin') || fetched.includes('/data/mech-neoracer.bin')) {
+  if (!fetched.includes('/data/wren-v.bin') || fetched.includes('/data/mech-voron.bin') || fetched.includes('/data/mech-neoracer.bin')) {
     throw new Error('Lazy-loading violation on boot: ' + JSON.stringify(fetched))
   }
 
