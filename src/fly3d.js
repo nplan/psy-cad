@@ -150,8 +150,10 @@ layout(location = 1) in vec3 aP0;
 layout(location = 2) in vec3 aP1;
 layout(location = 3) in vec2 aSize;    // x = world width, y = base brightness
 layout(location = 4) in vec2 aMeta;    // x = color role (0..5), y = net/element seed (0..1)
+layout(location = 5) in vec3 aExplode; // per-part explode offset (model units); generic (0,0,0) when unbound
 
 uniform mat4 uModel;
+uniform float uExplode;
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec2 uRes;
@@ -179,8 +181,9 @@ out float vAlpha;
 ${LINE_HELPERS}
 
 void main() {
-  vec4 wp0 = uModel * vec4(aP0, 1.0);
-  vec4 wp1 = uModel * vec4(aP1, 1.0);
+  vec3 ex = aExplode * uExplode;
+  vec4 wp0 = uModel * vec4(aP0 + ex, 1.0);
+  vec4 wp1 = uModel * vec4(aP1 + ex, 1.0);
   vec3 v0 = (uView * wp0).xyz;
   vec3 v1 = (uView * wp1).xyz;
 
@@ -422,10 +425,12 @@ out float vShape;
 out vec3 vColor;
 out float vAlpha;
 out float vGlow;
+out float vSeed;
 
 ${LINE_HELPERS}
 
 void main() {
+  vSeed = iMeta.z;
   float c = cos(iSizeAng.z), s = sin(iSizeAng.z);
   vec2 loc = aUnit * iSizeAng.xy * 1.15;
   vec2 rot = vec2(loc.x * c - loc.y * s, loc.x * s + loc.y * c);
@@ -463,7 +468,16 @@ in float vShape;
 in vec3 vColor;
 in float vAlpha;
 in float vGlow;
+in float vSeed;
+uniform float uAnim;   // Tables sparkline phase, wrapped by the caller at 4π
 out vec4 o;
+
+// Sparkline curve in [-1, 1]; frequencies 0.5/1/1.5 in t keep a 4π wrap seamless.
+float spark(float x, float t, float s) {
+  return 0.46 * sin(x * 1.9 + t * 0.5 + s * 41.0)
+       + 0.26 * sin(x * 4.3 - t * 1.0 + s * 17.0)
+       + 0.14 * sin(x * 8.9 + t * 1.5 + s * 7.0);
+}
 
 void main() {
   float a = 0.0;
@@ -486,10 +500,22 @@ void main() {
     float ring = smoothstep(1.04, 0.86, r) * smoothstep(0.32, 0.50, r);
     float halo = exp(-pow(r - 0.72, 2.0) * 18.0) * 0.45 * (0.5 + vGlow);
     a = ring * 0.92 + halo;
-  } else {
+  } else if (vShape < 3.5) {
     // Soft translucent spreadsheet cell / header highlight
     vec2 e = smoothstep(1.0, 0.86, abs(vUV));
     a = e.x * e.y;
+  } else {
+    // Live sparkline: a scrolling trend line, brighter toward the newest (right) end
+    float x = vUV.x;
+    float inX = step(abs(x), 1.0);
+    float f = spark(x, uAnim, vSeed);
+    float slope = (spark(x + 0.01, uAnim, vSeed) - f) / 0.01;
+    float d = abs(vUV.y - f) / sqrt(1.0 + slope * slope * 0.25);
+    float aa = max(0.04, fwidth(vUV.y) * 1.2);
+    float line = 1.0 - smoothstep(0.0, aa * 2.2, d);
+    float area = step(vUV.y, f) * smoothstep(-1.15, f, vUV.y) * 0.14;
+    float head = 0.45 + 0.55 * smoothstep(-1.0, 1.0, x);
+    a = (line * (0.9 + 0.3 * vGlow) + area) * head * inX;
   }
   a *= vAlpha;
   if (a < 0.003) discard;
@@ -586,6 +612,153 @@ void main() {
 }
 `
 
+// 5. Rolling SDF digits (Tables world). Each instance is one digit slot of a live
+//    cell. Values live in a small RGBA32F texture (one row per pooled sheet), so the
+//    CPU uploads a few hundred floats per frame and the GPU rolls the digit strips.
+//    Texel = (a, b, s, flags): flags = mode + 2·negative + 4·topPlace.
+//      mode 0 (recalc): integer units a → b, every digit rolls the short way, staggered.
+//      mode 1 (odometer): a = integer units, b = fraction; digits carry like a counter.
+export const VS_DIGIT3D = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aUnit;     // [0, 1] x [0, 1]
+layout(location = 1) in vec4 iRect;     // x, y, w, h in sheet space
+layout(location = 2) in vec4 iSlot;     // x=value index, y=place, z=kind (0 digit, 1 sign), w=units place (digit) / show '+' (sign)
+layout(location = 3) in vec4 iMeta;     // x=role, y=rowSeed, z=colSeed, w=alpha
+
+uniform highp sampler2D uVals;
+uniform int uSheetRow;
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform float uGlow;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform float uNearFade0;
+uniform float uNearFade1;
+uniform float uHue;
+uniform float uBeatPhase;
+uniform float uBeatTotal;
+uniform float uBeatN;
+uniform float uDrive;
+uniform float uKick;
+uniform float uBeatWave;
+uniform vec3 uC0, uC1, uC2, uC3, uC4, uC5;
+
+out vec2 vLocal;
+out float vPos;
+out vec2 vGlyph;
+out vec3 vColor;
+out float vAlpha;
+out float vGlow;
+
+${LINE_HELPERS}
+
+void main() {
+  vec4 tv = texelFetch(uVals, ivec2(int(iSlot.x + 0.5), uSheetRow), 0);
+  int fl = int(tv.w + 0.5);
+  int mode = fl & 1;
+  bool neg = ((fl >> 1) & 1) == 1;
+  int top = fl >> 2;
+  int place = int(iSlot.y + 0.5);
+
+  float show = 1.0;
+  float pos = -1.0;
+  float rolling = 0.0;
+  vGlyph = vec2(0.0);
+  if (iSlot.z < 0.5) {
+    float p = 1.0;
+    for (int i = 0; i < 8; i++) { if (i >= place) break; p *= 10.0; }
+    bool lead = place > int(iSlot.w + 0.5);
+    if (mode == 0) {
+      float sj = clamp((tv.z - 0.06 * float(place)) / 0.6, 0.0, 1.0);
+      sj = sj * sj * (3.0 - 2.0 * sj);
+      float da = mod(floor((tv.x + 0.5) / p), 10.0);
+      float db = mod(floor((tv.y + 0.5) / p), 10.0);
+      float dd = db - da;
+      if (dd > 5.0) dd -= 10.0;
+      if (dd < -5.0) dd += 10.0;
+      pos = mod(da + dd * sj + 10.0, 10.0);   // keep >= 0 (negative means "static glyph")
+      rolling = abs(dd) > 0.5 ? 4.0 * sj * (1.0 - sj) : 0.0;
+      if (lead) show = mix(step(p, tv.x + 0.5), step(p, tv.y + 0.5), sj);
+    } else {
+      float q = floor((tv.x + 0.5) / p);
+      float carry = clamp((tv.x - q * p) + tv.y - (p - 1.0), 0.0, 1.0);
+      pos = mod(q, 10.0) + carry;
+      rolling = 4.0 * carry * (1.0 - carry);
+      if (lead) show = clamp(tv.x + tv.y + 1.0 - p, 0.0, 1.0);
+    }
+  } else {
+    // Sign sits just left of the highest digit; '+' only on signed columns.
+    show = (place == top + 1 && (neg || iSlot.w > 0.5)) ? 1.0 : 0.0;
+    vGlyph = vec2(neg ? 13.0 : 11.0, 0.0);
+  }
+
+  vec2 pos2 = iRect.xy + aUnit * iRect.zw;
+  vec4 wp = uModel * vec4(pos2, 0.0, 1.0);
+  vec3 vp = (uView * wp).xyz;
+  float depth = -vp.z;
+  if (depth < 0.05 || show < 0.003) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAlpha = 0.0;
+    return;
+  }
+  gl_Position = uProj * vec4(vp, 1.0);
+
+  float fogT = clamp((depth - uFogStart) / max(0.3, uFogEnd - uFogStart), 0.0, 1.0);
+  float fog = (1.0 - fogT * fogT) * exp(-fogT * 1.4);
+  float nearFade = smoothstep(uNearFade0, uNearFade1, depth);
+
+  float wz = wp.z + uZOrigin;
+  float hueP = uHue + wp.x * 0.45 + wp.y * 0.55 + wz * 0.22 + iMeta.z * 1.5;
+  vec3 baseCol = roleColor(iMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
+  float rowAct = step(0.84, h11(floor(iMeta.y * 64.0) * 0.13 + floor(uBeatN) * 1.17));
+  float gate = smoothstep(0.06, 0.45, uDrive);
+  float beatPulse = rowAct * exp(-uBeatPhase * 3.8) * gate * (0.65 + 0.35 * uKick) * uBeatWave;
+  float boost = min(uPulseCap, beatPulse);
+
+  vLocal = aUnit;
+  vPos = pos;
+  // Rolling digits glint: the cascade reads as a bright ripple through the column.
+  vColor = baseCol * (0.9 + boost * 0.9 + rolling * 0.75);
+  vAlpha = iMeta.w * fog * nearFade * show;
+  vGlow = uGlow;
+}
+`
+
+export const FS_DIGIT3D = `#version 300 es
+precision highp float;
+uniform sampler2D uAtlas;
+in vec2 vLocal;
+in float vPos;
+in vec2 vGlyph;
+in vec3 vColor;
+in float vAlpha;
+in float vGlow;
+out vec4 o;
+
+void main() {
+  vec2 uv;
+  float edge = 1.0;
+  if (vPos < -0.5) {
+    uv = (vGlyph + vec2(vLocal.x, 1.0 - vLocal.y)) / vec2(16.0, 6.0);
+  } else {
+    // Digit strip: digit n occupies [n, n+1]; a rising vPos scrolls the next digit up.
+    float t = vPos + (1.0 - vLocal.y);
+    float digit = mod(floor(t), 10.0);
+    uv = vec2((digit + vLocal.x) / 16.0, (1.0 + fract(t)) / 6.0);
+    edge = smoothstep(0.0, 0.14, vLocal.y) * (1.0 - smoothstep(0.86, 1.0, vLocal.y));
+  }
+  float sd = texture(uAtlas, uv).r;
+  float w = clamp(fwidth(sd) * 0.9, 0.03, 0.2);
+  float fill = smoothstep(0.5 - w, 0.5 + w, sd);
+  float halo = smoothstep(0.22, 0.52, sd) * (0.22 + 0.26 * vGlow);
+  float a = (fill * 0.95 + halo) * vAlpha * edge;
+  if (a < 0.004) discard;
+  vec3 col = vColor * (0.78 + 0.45 * fill);
+  o = vec4(col * a, a);
+}
+`
+
 // =====================================================================================
 //  Fly3DContext — compiles & manages the 4 shared 3D programs + unit quad VBOs
 // =====================================================================================
@@ -596,6 +769,8 @@ export class Fly3DContext {
     this.progInstWire = this.compile(VS_INST_WIRE, FS_LINE3D)
     this.progQuad = this.compile(VS_QUAD3D, FS_QUAD3D)
     this.progGlyph = this.compile(VS_GLYPH3D, FS_GLYPH3D)
+    this.progDigit = this.compile(VS_DIGIT3D, FS_DIGIT3D)
+    gl.vertexAttrib3f(5, 0, 0, 0) // generic aExplode for VAOs without explode data
 
     // Unit quad for line segments: x in [0,1], y in [-1,1]
     this.lineQuadVbo = gl.createBuffer()
@@ -671,6 +846,7 @@ export class Fly3DContext {
     if (u.uBeatWave) gl.uniform1f(u.uBeatWave, frame.beatWave)
     if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
     if (u.uZOrigin) gl.uniform1f(u.uZOrigin, frame.zOrigin || 0)
+    if (u.uExplode) gl.uniform1f(u.uExplode, 0)
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
     if (u.uC1) gl.uniform3fv(u.uC1, c[1])
@@ -681,7 +857,7 @@ export class Fly3DContext {
   }
 
   /** Create a VAO for a static buffer of instanced 3D line segments (stride = 10 floats) */
-  createLineVAO(floatData) {
+  createLineVAO(floatData, explodeData = null) {
     const gl = this.gl
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -704,8 +880,19 @@ export class Fly3DContext {
     // aMeta (loc 4): 2 floats @ 32
     gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 2, gl.FLOAT, false, stride, 32); gl.vertexAttribDivisor(4, 1)
 
+    // aExplode (loc 5): optional second buffer, 3 floats per instance
+    let exVbo = null
+    if (explodeData) {
+      exVbo = gl.createBuffer()
+      gl.bindBuffer(gl.ARRAY_BUFFER, exVbo)
+      gl.bufferData(gl.ARRAY_BUFFER, explodeData, gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, 12, 0); gl.vertexAttribDivisor(5, 1)
+    } else {
+      gl.disableVertexAttribArray(5)
+    }
+
     gl.bindVertexArray(null)
-    return {vao, vbo, count: (floatData.length / 10) | 0}
+    return {vao, vbo, exVbo, count: (floatData.length / 10) | 0}
   }
 
   /** Create a VAO for instanced 3D oriented quads (stride = 10 floats) */
@@ -755,37 +942,6 @@ export class Fly3DContext {
 
     gl.bindVertexArray(null)
     return {vao, vbo, count: (floatData.length / 12) | 0}
-  }
-
-  /** Replace the instances in an existing glyph VAO (live spreadsheet cells). */
-  uploadGlyphs(obj, floatData) {
-    if (!obj) return
-    const gl = this.gl
-    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
-    gl.bufferData(gl.ARRAY_BUFFER, floatData, gl.DYNAMIC_DRAW)
-    obj.count = (floatData.length / 12) | 0
-  }
-
-  /** Allocate a dynamic glyph VAO with room for `capacity` glyphs (filled later with writeGlyphs). */
-  createDynamicGlyphVAO(capacity) {
-    const obj = this.createGlyphVAO(new Float32Array(Math.max(1, capacity) * 12))
-    const gl = this.gl
-    // Re-specify as DYNAMIC so drivers place it in a streaming-friendly heap.
-    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
-    gl.bufferData(gl.ARRAY_BUFFER, obj.count * 12 * 4, gl.DYNAMIC_DRAW)
-    obj.capacity = obj.count
-    obj.count = 0
-    return obj
-  }
-
-  /** Overwrite the first `count` glyphs of a dynamic glyph VAO without reallocating. */
-  writeGlyphs(obj, floatData, count) {
-    if (!obj) return
-    const gl = this.gl
-    const n = Math.min(count, obj.capacity || count)
-    gl.bindBuffer(gl.ARRAY_BUFFER, obj.vbo)
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, floatData, 0, n * 12)
-    obj.count = n
   }
 
   destroyVAO(obj) {

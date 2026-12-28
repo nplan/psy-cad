@@ -14,8 +14,8 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
 2. **Mechanical** — exact B-rep edges from an open STEP assembly, tessellated offline with OpenCascade (circles, arcs, and lines, not triangle soup). Two models:
    - Voron 2.4r2 full assembly (GPL-3.0), `public/data/mech-voron.bin`
    - NeoRacer full vehicle (CERN-OHL-S-2.0), `public/data/mech-neoracer.bin`
-   Copies repeat down the flight axis. Spacing, density, explode, and yaw are knobs.
-3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Several sheets are on screen at once. Numeric cells and formula results roll smoothly, a cursor moves between cells, and a progress strip shows the recalc.
+   Copies alternate left and right of the flight lane, so the camera glides past them. Each copy turns slowly on a turntable and cycles between assembled and exploded, part by part. Beat glints light whole parts. The loader rebuilds parts and continuous edges from the baked segments, then keeps the most important whole edges first, so a shorter prefix gives a clean far LOD. Knobs: copy spacing, lane width, edge density, explode, turntable.
+3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A cursor moves between the live cells and a progress strip shows the recalc.
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
 
@@ -50,4 +50,4 @@ node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb public/data/wren-v.bin
 /path/to/python tools/bake-mech.py /path/to/assembly.step public/data/mech-name.bin
 ```
 
-`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). Provenance and licences are in `samples/SAMPLES.md`.
+`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. The runtime still reads the older `MCH3` files; the shipped `mech-*.bin` are `MCH3`, and the app rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.

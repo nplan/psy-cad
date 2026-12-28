@@ -1,6 +1,9 @@
 // =====================================================================================
 //  WORLD 3: TABLES — Infinite fly-through of numeric & formula spreadsheet sheets
 //  with a runtime exact 2D Euclidean Distance Transform (EDT) SDF glyph atlas.
+//  Sheets face the camera. Column B and CALC recalculate with rolling digits
+//  (GPU digit strips fed by a tiny float texture), FX = B + CALC per row, the
+//  totals row sums the live columns as they roll, and TREND holds live sparklines.
 // =====================================================================================
 import {mat4Plane, wrapPhase} from '../fly3d.js'
 
@@ -133,90 +136,170 @@ function mulberry32(seed) {
   }
 }
 
+const hashU32 = x => {
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d)
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b)
+  return (x ^ (x >>> 16)) >>> 0
+}
+const hash1 = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453123; return s - Math.floor(s) }
+const smooth = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+const TAU = Math.PI * 2
+
+// Column B of every schema is live: it recalculates with rolling digits.
+// FX = B + CALC per row, and the totals row sums B, CALC and FX continuously.
 const SCHEMAS = [
   {
     title: 'QUANT_LEDGER_Q4.XLSX',
     cols: ['SYM', 'PRICE', 'DELTA', 'CHG%', 'VOL_K', 'SIGMA', 'NET_PNL', 'FORMULA'],
-    colW: [0.95, 1.1, 1.0, 0.95, 1.0, 0.95, 1.2, 1.65],
+    colW: [0.95, 1.2, 1.0, 0.95, 0.95, 0.9, 1.2, 1.55],
+    live: {dec: 2, lo: 40, hi: 960},
     genCell(r, c, rng) {
       const syms = ['NVDA', 'ASML', 'CERN', 'TSMC', 'ARM', 'AVGO', 'AAPL', 'MSFT', 'AMD', 'KLAC', 'LRCX', 'SNPS']
       if (c === 0) return {txt: syms[(r * 3 + ((rng() * 12) | 0)) % syms.length], align: 0, role: 5}
-      if (c === 1) return {txt: (40 + rng() * 920).toFixed(2), align: 1, role: 0}
       if (c === 2) { const v = (rng() - 0.46) * 28; return {txt: (v >= 0 ? '+' : '') + v.toFixed(2), align: 1, role: v >= 0 ? 2 : 3} }
       if (c === 3) { const v = (rng() - 0.45) * 18; return {txt: (v >= 0 ? '+' : '') + v.toFixed(1) + '%', align: 1, role: v >= 0 ? 2 : 3} }
       if (c === 4) return {txt: (12 + rng() * 880).toFixed(0), align: 1, role: 1}
       if (c === 5) return {txt: (0.12 + rng() * 0.85).toFixed(3), align: 1, role: 1}
       if (c === 6) { const v = (rng() - 0.38) * 9500; return {txt: (v < 0 ? '-' : '') + '$' + Math.abs(v).toFixed(0), align: 1, role: v >= 0 ? 0 : 4} }
-      const fms = [`=SUM(B${r}:E${r})`, `=IRR(C${r}:G${r})`, `=NPV(0.05,G${r})`, `=B${r}*E${r}/100`, `=AVG(C2:C${r + 1})`, `=STDEV(F2:F${r + 1})`]
+      const fms = [`=SUM(B${r}:E${r})`, `=IRR(C${r}:G${r})`, `=NPV(0.05,G${r})`, `=B${r}*E${r}/100`, `=AVG(C2:C${r})`, `=STDEV(F2:F${r})`]
       return {txt: fms[r % fms.length], align: 0, role: 4}
     },
   },
   {
     title: 'LHC_BEAM_TELEMETRY.CSV',
     cols: ['RUN', 'E_TEV', 'LUM_FB', 'FLUX', 'CHI2', 'ETA', 'SIGMA', 'CALC'],
-    colW: [0.9, 0.95, 1.05, 1.15, 0.95, 0.95, 1.05, 1.6],
+    colW: [0.9, 1.2, 1.05, 1.15, 0.95, 0.95, 1.0, 1.5],
+    live: {dec: 3, lo: 6.45, hi: 6.85},
     genCell(r, c, rng) {
       if (c === 0) return {txt: 'R' + String(4100 + r * 7), align: 0, role: 5}
-      if (c === 1) return {txt: (6.45 + rng() * 0.4).toFixed(3), align: 1, role: 0}
       if (c === 2) return {txt: (110 + rng() * 65).toFixed(2), align: 1, role: 2}
       if (c === 3) return {txt: (1 + rng() * 8.9).toFixed(2) + 'e-3', align: 1, role: 1}
       if (c === 4) return {txt: (0.75 + rng() * 1.65).toFixed(3), align: 1, role: 0}
       if (c === 5) { const v = (rng() - 0.5) * 4.8; return {txt: (v >= 0 ? '+' : '') + v.toFixed(2), align: 1, role: 1} }
       if (c === 6) return {txt: (rng() * 5.4).toFixed(2) + 's', align: 1, role: 3}
-      const fms = [`=RMS(D${r}:G${r})`, `=LOG10(D${r})`, `=FFT(B2:B${r + 2})`, `=MAX(C2:C${r + 2})`, `=CHI2(E${r},12)`]
+      const fms = [`=RMS(D${r}:G${r})`, `=LOG10(D${r})`, `=FFT(B2:B${r})`, `=MAX(C2:C${r})`, `=CHI2(E${r},12)`]
       return {txt: fms[r % fms.length], align: 0, role: 4}
     },
   },
   {
     title: 'WREN_V_TIMING_SI.XLSX',
     cols: ['NET', 'Z0_OHM', 'LEN_MM', 'DLY_PS', 'SKEW', 'LOSS', 'MARGIN', 'EXPR'],
-    colW: [1.0, 1.0, 1.0, 1.0, 0.95, 0.95, 1.05, 1.65],
+    colW: [1.0, 1.2, 1.0, 1.0, 0.95, 0.95, 1.0, 1.5],
+    live: {dec: 1, lo: 48.5, hi: 51.5},
     genCell(r, c, rng) {
       const nets = ['DDR_DQ', 'CLK_P', 'MGT_TX', 'VME_D', 'SPI_CK', 'ETH_RX', 'PCIE_0', 'PWR_3V']
       if (c === 0) return {txt: nets[r % nets.length] + (r % 10), align: 0, role: 5}
-      if (c === 1) return {txt: (48.5 + rng() * 3.0).toFixed(1), align: 1, role: 0}
       if (c === 2) return {txt: (14 + rng() * 145).toFixed(1), align: 1, role: 1}
       if (c === 3) return {txt: (85 + rng() * 780).toFixed(1), align: 1, role: 2}
       if (c === 4) { const v = (rng() - 0.5) * 14; return {txt: (v >= 0 ? '+' : '') + v.toFixed(1), align: 1, role: Math.abs(v) < 4 ? 2 : 3} }
       if (c === 5) return {txt: '-' + (0.4 + rng() * 4.2).toFixed(2) + 'dB', align: 1, role: 1}
       if (c === 6) return {txt: (18 + rng() * 75).toFixed(1) + '%', align: 1, role: 0}
-      const fms = [`=C${r}*6.42`, `=ABS(E${r})<5`, `=MIN(G2:G${r + 1})`, `=SUM(D${r}:E${r})`, `=DB(F${r})`]
+      const fms = [`=C${r}*6.42`, `=ABS(E${r})<5`, `=MIN(G2:G${r})`, `=SUM(D${r}:E${r})`, `=DB(F${r})`]
       return {txt: fms[r % fms.length], align: 0, role: 4}
     },
   },
   {
     title: 'MATRIX_EIGEN_SOLVER.TAB',
     cols: ['IDX', 'LAM_1', 'LAM_2', 'NORM', 'COND', 'RESID', 'RANK', 'OP'],
-    colW: [0.8, 1.05, 1.05, 1.05, 1.0, 1.15, 0.85, 1.6],
+    colW: [0.8, 1.2, 1.05, 1.05, 1.0, 1.1, 0.85, 1.5],
+    live: {dec: 3, lo: -3.6, hi: 8.4, signed: true},
     genCell(r, c, rng) {
       if (c === 0) return {txt: 'M' + String(r).padStart(2, '0'), align: 0, role: 5}
-      if (c === 1) return {txt: ((rng() - 0.3) * 12).toFixed(4), align: 1, role: 0}
       if (c === 2) return {txt: ((rng() - 0.5) * 8).toFixed(4), align: 1, role: 1}
       if (c === 3) return {txt: (rng() * 42).toFixed(3), align: 1, role: 2}
       if (c === 4) return {txt: (1 + rng() * 99).toFixed(2), align: 1, role: 0}
       if (c === 5) return {txt: (1 + rng() * 8.9).toFixed(1) + 'e-6', align: 1, role: 3}
       if (c === 6) return {txt: String(16 + ((rng() * 48) | 0)), align: 1, role: 1}
-      const fms = [`=DET(B${r}:D${r})`, `=SVD(B2:E${r + 2})`, `=DOT(B${r},C${r})`, `=NORM(D${r}:F${r})`, `=TR(B2:E6)`]
+      const fms = [`=DET(B${r}:D${r})`, `=SVD(B2:E${r})`, `=DOT(B${r},C${r})`, `=NORM(D${r}:F${r})`, `=TR(B2:E6)`]
       return {txt: fms[r % fms.length], align: 0, role: 4}
     },
   },
 ]
 
+const CALC = {dec: 2, lo: 8, hi: 420}
+const FX_DEC = 2
+const VALS_W = 128          // live values per pooled sheet (data texture width)
+const ROW_SCALE = 0.66      // static cell text height / row height
+const LIVE_SCALE = 0.74     // rolling digits height / row height
+const TOTAL_SCALE = 0.64    // totals row digits, relative to a body row
+const LIVE_ALPHA = 0.97
+
+/** Parse a static numeric cell like "+1.2%", "-$420", "4.1e-3", "12.50". */
+function parseCell(txt) {
+  const m = /^([+-]?)(\$?)(\d+)(?:\.(\d+))?(.*)$/.exec(txt)
+  if (!m) return null
+  const v = parseFloat(m[3] + '.' + (m[4] || '0')) * (m[1] === '-' ? -1 : 1)
+  return {v, dec: m[4] ? m[4].length : 0, suffix: m[5], dollar: !!m[2], plus: m[1] === '+'}
+}
+
+/** Totals text for a static column: SUM for plain numbers, mean (~) for unit columns. */
+function columnTotal(texts) {
+  const ps = texts.map(parseCell)
+  if (!ps.length || ps.some(p => !p)) return null
+  const suffix = ps[0].suffix
+  if (ps.some(p => p.suffix !== suffix)) return null
+  const dec = Math.max(...ps.map(p => p.dec))
+  const sum = ps.reduce((a, p) => a + p.v, 0)
+  const mean = suffix !== ''
+  const v = mean ? sum / ps.length : sum
+  const sign = v < 0 ? '-' : ps.some(p => p.plus) ? '+' : ''
+  return (mean ? '~' : '') + sign + (ps.some(p => p.dollar) ? '$' : '') + Math.abs(v).toFixed(dec) + suffix
+}
+
+/** Highest digit place (0 = last decimal) needed for `units`, never below the units place. */
+function topPlace(units, dec) {
+  let t = 0
+  for (let p = 10; p <= units && t < 7; p *= 10) t++
+  return Math.max(t, dec)
+}
+
+function makeRoll(spec, rng, seed) {
+  const scale = 10 ** spec.dec
+  const base = Math.round((spec.lo + rng() * (spec.hi - spec.lo)) * scale)
+  return {
+    base,
+    amp: Math.max(2, Math.round((spec.hi - spec.lo) * 0.025 * scale)),
+    rate: 0.22 + rng() * 0.5,     // recalcs per unit of recalc phase
+    off: rng(),
+    seed: seed >>> 0,
+  }
+}
+
+const rollValue = (c, n) => c.base + (hashU32((Math.imul(n, 0x85ebca6b) ^ c.seed) >>> 0) % (2 * c.amp + 1)) - c.amp
+
+/** Recalc state of one rolling cell: integer units a → b, eased progress s, continuous v. */
+function rollState(c, phase, out) {
+  const x = phase * c.rate + c.off
+  const n = Math.floor(x)
+  const s = smooth(0, 0.32, x - n)
+  const a = rollValue(c, n - 1)
+  const b = rollValue(c, n)
+  out.a = a; out.b = b; out.s = s; out.v = a + (b - a) * s
+  return out
+}
+
 function buildSheetGeometry(fly, seed) {
   const rng = mulberry32(seed)
   const schema = SCHEMAS[seed % SCHEMAS.length]
   const baseCols = schema.cols.length
-  const nCols = baseCols + 4
-  const nRows = 32 + ((rng() * 5) | 0)
-  const colW = schema.colW.concat([0.82, 0.82, 0.9, 1.2])
-  const colName = c => (c < baseCols ? schema.cols[c] : (c === nCols - 1 ? 'FX' : 'CALC' + (c - baseCols + 1)))
+  const C_CALC = baseCols, C_TREND = baseCols + 1, C_FX = baseCols + 2
+  const nCols = baseCols + 3
+  const nRows = 24 + ((rng() * 4) | 0)
+  const colW = schema.colW.concat([1.15, 0.9, 1.75])
+  const colName = c => (c < baseCols ? schema.cols[c] : ['CALC', 'TREND', 'FX'][c - baseCols])
+  const letter = c => String.fromCharCode(65 + c)
+  const L_CALC = letter(C_CALC), L_FX = letter(C_FX)
+  const liveB = schema.live
+  const signed = !!liveB.signed || liveB.lo < 0
 
   const sheetW = 3.55
   const sheetH = 2.28
   const left = -sheetW * 0.5
   const top = sheetH * 0.5
 
-  // Compute column X boundaries (row-index gutter + data columns)
   const gutterW = 0.24
   const totalWeight = colW.reduce((a, b) => a + b, 0)
   const colX = [left, left + gutterW]
@@ -226,48 +309,66 @@ function buildSheetGeometry(fly, seed) {
     colX.push(acc)
   }
 
-  // Row Y boundaries: title bar + col letters + col headers + data rows + totals row
   const titleH = 0.13
   const headerH = 0.12
   const footerH = 0.12
   const bodyH = sheetH - titleH - headerH - footerH
   const rowH = bodyH / nRows
 
-  const lines = []  // 10 floats/seg
-  const quads = []  // 10 floats/quad
-  const glyphs = [] // 12 floats/glyph
-  const live = []
+  const lines = []   // 10 floats/seg
+  const quads = []   // 10 floats/quad
+  const glyphs = []  // 12 floats/glyph (static text)
+  const digits = []  // 12 floats/slot (rolling digits)
+  const cursorCells = []
 
   const addLine = (x0, y0, x1, y1, w, alpha, role, lseed) => {
     lines.push(x0, y0, 0, x1, y1, 0, w, alpha, role, lseed)
   }
-  const addQuad = (x0, y0, x1, y1, role, qseed, alpha) => {
+  const addQuad = (x0, y0, x1, y1, role, qseed, alpha, shape = 3, inset = 1) => {
     const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5
-    const hx = Math.abs(x1 - x0) * 0.5, hy = Math.abs(y1 - y0) * 0.5
-    quads.push(cx, cy, 0, hx, hy, 0, 3.0, role, qseed, alpha)
+    const hx = Math.abs(x1 - x0) * 0.5 * inset, hy = Math.abs(y1 - y0) * 0.5 * inset
+    quads.push(cx, cy, shape === 4 ? 0.004 : 0, hx, hy, 0, shape, role, qseed, alpha)
   }
-  const addText = (str, x0, x1, yBot, yTop, align, role, rowSeed, colSeed, alpha = 0.92, scale = 0.74) => {
-    const h = (yTop - yBot) * scale
+  const pushGlyph = (code, x, y, h, role, rowSeed, colSeed, alpha) => {
+    if (code <= FIRST_CHAR || code > LAST_CHAR) return
+    const adv = h * 0.60, gw = h * 0.92
+    const idx = code - FIRST_CHAR
+    glyphs.push(
+      x - (gw - adv) * 0.5, y, gw, h,
+      (idx % ATLAS_COLS) / ATLAS_COLS, ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS, 1 / ATLAS_COLS, 1 / ATLAS_ROWS,
+      role, rowSeed, colSeed, alpha
+    )
+  }
+  /** Static text. Long strings shrink (down to 60%) before anything is cut. Returns width used. */
+  const addText = (str, x0, x1, yBot, yTop, align, role, rowSeed, colSeed, alpha = 0.92, scale = ROW_SCALE, hOverride = 0) => {
+    let h = hOverride || (yTop - yBot) * scale
+    const avail = (x1 - x0) - 0.05
+    if (str.length * h * 0.6 > avail) h = Math.max(h * 0.6, avail / (str.length * 0.6))
     const adv = h * 0.60
-    const gw = h * 0.92
-    const maxChars = Math.max(1, Math.floor(((x1 - x0) - 0.04) / adv))
+    const maxChars = Math.max(1, Math.floor(avail / adv + 1e-6))
     const s = str.length > maxChars ? str.slice(0, maxChars) : str
     const totalW = s.length * adv
-    let x = align === 1 ? (x1 - 0.028 - totalW) : align === 2 ? ((x0 + x1 - totalW) * 0.5) : (x0 + 0.028)
+    let x = align === 1 ? (x1 - 0.028 - totalW) : align === 2 ? ((x0 + x1 - totalW) * 0.5) : (x0 + 0.025)
     const y = (yBot + yTop - h) * 0.5
-    for (let i = 0; i < s.length; i++) {
-      const code = s.charCodeAt(i)
-      if (code > FIRST_CHAR && code <= LAST_CHAR) {
-        const idx = code - FIRST_CHAR
-        const gx = (idx % ATLAS_COLS) / ATLAS_COLS
-        const gy = ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS
-        glyphs.push(
-          x - (gw - adv) * 0.5, y, gw, h,
-          gx, gy, 1 / ATLAS_COLS, 1 / ATLAS_ROWS,
-          role, rowSeed, colSeed, alpha
-        )
+    for (let i = 0; i < s.length; i++) { pushGlyph(s.charCodeAt(i), x, y, h, role, rowSeed, colSeed, alpha); x += adv }
+    return totalW
+  }
+  /** Right-aligned rolling number: one digit slot per place, sign slots, static decimal point. */
+  const addNumber = (vi, x0, x1, yBot, yTop, h, dec, withSign, role, rowSeed, colSeed) => {
+    const adv = h * 0.60, gw = h * 0.92
+    const y = (yBot + yTop - h) * 0.5
+    const right = x1 - 0.028
+    const slotX = j => right - (j + 1 + (dec > 0 && j >= dec ? 1 : 0)) * adv
+    if (dec > 0) pushGlyph(46, right - (dec + 1) * adv, y, h, role, rowSeed, colSeed, LIVE_ALPHA)
+    let maxPlace = dec
+    while (maxPlace < 7 && slotX(maxPlace + 1) >= x0 + 0.02) maxPlace++
+    for (let j = 0; j <= maxPlace; j++) {
+      digits.push(slotX(j) - (gw - adv) * 0.5, y, gw, h, vi, j, 0, dec, role, rowSeed, colSeed, LIVE_ALPHA)
+    }
+    if (withSign) {
+      for (let k = dec + 1; k <= maxPlace; k++) {
+        digits.push(slotX(k) - (gw - adv) * 0.5, y, gw, h, vi, k, 1, signed ? 1 : 0, role, rowSeed, colSeed, LIVE_ALPHA)
       }
-      x += adv
     }
   }
 
@@ -275,98 +376,151 @@ function buildSheetGeometry(fly, seed) {
   const yHeadBot = yTitleBot - headerH
   const yBodyBot = -sheetH * 0.5 + footerH
   const yBot = -sheetH * 0.5
+  const right = left + sheetW
 
   // Outer glowing border
-  addLine(left, top, left + sheetW, top, 0.0085, 0.85, 3, 0.1)
-  addLine(left + sheetW, top, left + sheetW, yBot, 0.0085, 0.85, 3, 0.2)
-  addLine(left + sheetW, yBot, left, yBot, 0.0085, 0.85, 3, 0.3)
+  addLine(left, top, right, top, 0.0085, 0.85, 3, 0.1)
+  addLine(right, top, right, yBot, 0.0085, 0.85, 3, 0.2)
+  addLine(right, yBot, left, yBot, 0.0085, 0.85, 3, 0.3)
   addLine(left, yBot, left, top, 0.0085, 0.85, 3, 0.4)
 
-  // Title & Header backing strips
-  addQuad(left, yTitleBot, left + sheetW, top, 1, 0.1, 0.11)
-  addQuad(left, yHeadBot, left + sheetW, yTitleBot, 2, 0.2, 0.14)
-  addQuad(left, yBot, left + sheetW, yBodyBot, 0, 0.95, 0.13) // totals bar
-  addQuad(left, yBot, colX[1], yHeadBot, 5, 0.05, 0.07)       // row index gutter
+  // Title, header, totals and gutter backing strips
+  addQuad(left, yTitleBot, right, top, 1, 0.1, 0.11)
+  addQuad(left, yHeadBot, right, yTitleBot, 2, 0.2, 0.14)
+  addQuad(left, yBot, right, yBodyBot, 0, 0.95, 0.13)
+  addQuad(left, yBot, colX[1], yHeadBot, 5, 0.05, 0.07)
+  // Live columns get a faint tint so the eye finds the moving numbers
+  addQuad(colX[C_CALC + 1], yBodyBot, colX[C_FX + 2], yHeadBot, 2, 0.6, 0.035)
 
-  // Title text & sheet metadata
-  addText(`${schema.title}   [SHEET #${String((seed % 99) + 1).padStart(2, '0')}]`, left + 0.02, left + sheetW * 0.72, yTitleBot, top, 0, 3, 0, 0, 0.95, 0.66)
-  addText(`fx =SUM(B2:H${nRows + 1})`, left + sheetW * 0.68, left + sheetW - 0.02, yTitleBot, top, 1, 4, 0, 0.9, 0.88, 0.62)
+  addText(`${schema.title}   [SHEET #${String((seed % 99) + 1).padStart(2, '0')}]`, left + 0.02, left + sheetW * 0.66, yTitleBot, top, 0, 3, 0, 0, 0.95, 0.66)
+  addText(`fx =SUM(${L_FX}2:${L_FX}${nRows + 1})`, left + sheetW * 0.64, right - 0.02, yTitleBot, top, 1, 4, 0, 0.9, 0.9, 0.62)
 
-  // Header divider lines
-  addLine(left, yTitleBot, left + sheetW, yTitleBot, 0.0055, 0.72, 2, 0.25)
-  addLine(left, yHeadBot, left + sheetW, yHeadBot, 0.0065, 0.82, 3, 0.35)
-  // Double totals separator
-  addLine(left, yBodyBot + 0.008, left + sheetW, yBodyBot + 0.008, 0.0045, 0.68, 0, 0.85)
-  addLine(left, yBodyBot, left + sheetW, yBodyBot, 0.0045, 0.68, 0, 0.86)
+  addLine(left, yTitleBot, right, yTitleBot, 0.0055, 0.72, 2, 0.25)
+  addLine(left, yHeadBot, right, yHeadBot, 0.0065, 0.82, 3, 0.35)
+  addLine(left, yBodyBot + 0.008, right, yBodyBot + 0.008, 0.0045, 0.68, 0, 0.85)
+  addLine(left, yBodyBot, right, yBodyBot, 0.0045, 0.68, 0, 0.86)
 
-  // Vertical column grid lines + column headers
-  addText('#', colX[0], colX[1], yHeadBot, yTitleBot, 2, 5, 0.02, 0, 0.82, 0.66)
+  addText('#', colX[0], colX[1], yHeadBot, yTitleBot, 2, 5, 0.02, 0, 0.82, 0.62)
   for (let c = 0; c < nCols; c++) {
     const x0 = colX[c + 1], x1 = colX[c + 2]
     addLine(x0, yBot, x0, yTitleBot, c === 0 ? 0.0052 : 0.0028, c === 0 ? 0.62 : 0.32, 5, (c + 1) / (nCols + 1))
-    const colLetter = String.fromCharCode(65 + c)
-    addText(`${colLetter}:${colName(c)}`, x0, x1, yHeadBot, yTitleBot, c === 0 ? 0 : 2, 3, 0.04, (c + 1) / nCols, 0.94, 0.58)
+    addText(`${letter(c)}:${colName(c)}`, x0, x1, yHeadBot, yTitleBot, c === 0 ? 0 : 2, 3, 0.04, (c + 1) / nCols, 0.94, 0.6)
   }
 
-  // Horizontal row lines + cells + real numeric & formula glyphs
+  // Value layout in the data texture row: B rows, CALC rows, FX rows, then 3 totals.
+  const iB = r => r, iC = r => nRows + r, iF = r => 2 * nRows + r
+  const iTot = 3 * nRows
+  const rollB = [], rollC = []
+  const staticCols = Array.from({length: baseCols}, () => [])
+  const hLive = rowH * LIVE_SCALE
+  const fxFormulaH = rowH * 0.5
+
   for (let r = 0; r < nRows; r++) {
     const yTop = yHeadBot - r * rowH
     const yLow = yTop - rowH
     const rowSeed = (r + 1) / (nRows + 2)
-    if (r > 0) {
-      addLine(left, yTop, left + sheetW, yTop, 0.0024, (r % 5 === 0) ? 0.42 : 0.22, 5, rowSeed)
-    }
-    // Subtle zebra / active cell highlight
-    if (r % 4 === 1) {
-      addQuad(colX[1], yLow, left + sheetW, yTop, 2, rowSeed, 0.04)
-    }
-    addText(String(r + 1).padStart(2, '0'), colX[0], colX[1], yLow, yTop, 2, 5, rowSeed, 0, 0.72, 0.68)
+    const R = r + 2   // spreadsheet row number (row 1 is the header)
+    if (r > 0) addLine(left, yTop, right, yTop, 0.0024, (r % 5 === 0) ? 0.42 : 0.22, 5, rowSeed)
+    if (r % 4 === 1) addQuad(colX[1], yLow, right, yTop, 2, rowSeed, 0.04)
+    addText(String(R), colX[0], colX[1], yLow, yTop, 2, 5, rowSeed, 0, 0.72, ROW_SCALE)
 
-    for (let c = 0; c < nCols; c++) {
-      let cell
-      if (c < baseCols) cell = schema.genCell(r + 1, c, rng)
-      else if (c === nCols - 1) cell = {txt: `=B${r + 1}*D${r + 1}`, align: 0, role: 4}
-      else { const v = 8 + rng() * 420; cell = {txt: v.toFixed(2), align: 1, role: c % 3, base: v} }
-      const colSeed = (c + 1) / nCols
-      const rolling = (c === 1 || c === 3 || c === nCols - 2 || c === nCols - 1)
-      if (rolling) {
-        const base = cell.base != null ? cell.base : (parseFloat(String(cell.txt).replace(/[^0-9.+-]/g, '')) || (12 + r))
-        live.push({
-          x0: colX[c + 1], x1: colX[c + 2], y0: yLow, y1: yTop,
-          align: cell.align, role: cell.role, rowSeed, colSeed,
-          base, amp: 0.35 + (c % 5) * 0.22, rate: 0.22 + (c % 4) * 0.07, phase: r * 0.37 + c * 0.9,
-          dec: c === nCols - 1 ? 2 : 2,
-          formula: c === nCols - 1 ? cell.txt : '',
-          signed: c === 2 || c === 3,
-        })
-      } else {
-        addText(cell.txt, colX[c + 1], colX[c + 2], yLow, yTop, cell.align, cell.role, rowSeed, colSeed, 0.90, 0.58)
-      }
+    for (let c = 0; c < baseCols; c++) {
+      if (c === 1) continue
+      const cell = schema.genCell(R, c, rng)
+      staticCols[c].push(cell.txt)
+      addText(cell.txt, colX[c + 1], colX[c + 2], yLow, yTop, cell.align, cell.role, rowSeed, (c + 1) / nCols, 0.9, ROW_SCALE)
     }
+
+    rollB.push(makeRoll(liveB, rng, hashU32(seed * 977 + r * 31 + 1)))
+    rollC.push(makeRoll(CALC, rng, hashU32(seed * 977 + r * 31 + 2)))
+    addNumber(iB(r), colX[2], colX[3], yLow, yTop, hLive, liveB.dec, signed, 0, rowSeed, 2 / nCols)
+    addNumber(iC(r), colX[C_CALC + 1], colX[C_CALC + 2], yLow, yTop, hLive, CALC.dec, false, 2, rowSeed, (C_CALC + 1) / nCols)
+
+    // Live trend line
+    addQuad(colX[C_TREND + 1], yLow, colX[C_TREND + 2], yTop, 1, hash1(seed * 0.37 + r * 1.91), 0.9, 4, 0.86)
+
+    // FX: the formula stays whole on the left, the rolling result sits on the right.
+    const fx0 = colX[C_FX + 1], fx1 = colX[C_FX + 2]
+    const fw = addText(`=B${R}+${L_CALC}${R}`, fx0, fx1, yLow, yTop, 0, 4, rowSeed, (C_FX + 1) / nCols, 0.82, 0, fxFormulaH)
+    addNumber(iF(r), fx0 + fw + 0.03, fx1, yLow, yTop, hLive, FX_DEC, signed, 4, rowSeed, (C_FX + 1) / nCols)
+
+    cursorCells.push(
+      {x0: colX[2], x1: colX[3], y0: yLow, y1: yTop},
+      {x0: colX[C_CALC + 1], x1: colX[C_CALC + 2], y0: yLow, y1: yTop},
+      {x0: fx0, x1: fx1, y0: yLow, y1: yTop},
+    )
   }
 
-  // Totals / summary row at bottom
-  addText('TOT', colX[0], colX[1], yBot, yBodyBot, 2, 3, 0.98, 0, 0.95, 0.62)
-  for (let c = 0; c < nCols; c++) {
+  // Totals row: static columns are real sums (or ~means) of their cells; live columns
+  // are rolling sums of the rows above them, so they cascade whenever a row recalcs.
+  const hTot = rowH * TOTAL_SCALE
+  addText('TOT', colX[0], colX[1], yBot, yBodyBot, 2, 3, 0.98, 0, 0.95, 0.6)
+  for (let c = 0; c < baseCols; c++) {
+    if (c === 1) continue
     const colSeed = (c + 1) / nCols
-    let val
-    if (c === 0) val = `N=${nRows}`
-    else if (c === nCols - 1) val = `=SUM(B${nRows + 1}:G${nRows + 1})`
-    else val = (100 + rng() * 9800).toFixed(c % 2 === 0 ? 1 : 2)
-    addText(val, colX[c + 1], colX[c + 2], yBot, yBodyBot, c === 0 || c === nCols - 1 ? 0 : 1, 3, 0.98, colSeed, 0.95, 0.65)
+    let txt = columnTotal(staticCols[c])
+    if (c === 0) txt = `N=${nRows}`
+    else if (!txt) txt = c === baseCols - 1 ? 'TOTALS' : '-'
+    addText(txt, colX[c + 1], colX[c + 2], yBot, yBodyBot, c === 0 || c === baseCols - 1 ? 0 : 1, 3, 0.98, colSeed, 0.95, 0, hTot)
   }
+  addNumber(iTot, colX[2], colX[3], yBot, yBodyBot, hTot, liveB.dec, signed, 3, 0.98, 2 / nCols)
+  addNumber(iTot + 1, colX[C_CALC + 1], colX[C_CALC + 2], yBot, yBodyBot, hTot, CALC.dec, false, 3, 0.98, (C_CALC + 1) / nCols)
+  addQuad(colX[C_TREND + 1], yBot, colX[C_TREND + 2], yBodyBot, 3, hash1(seed * 0.71), 0.95, 4, 0.86)
+  const tw = addText('SUM', colX[C_FX + 1], colX[C_FX + 2], yBot, yBodyBot, 0, 4, 0.98, (C_FX + 1) / nCols, 0.82, 0, fxFormulaH)
+  addNumber(iTot + 2, colX[C_FX + 1] + tw + 0.03, colX[C_FX + 2], yBot, yBodyBot, hTot, FX_DEC, signed, 3, 0.98, (C_FX + 1) / nCols)
+
+  const decB = liveB.dec
+  const toFx = decB >= FX_DEC ? (u => Math.round(u / 10 ** (decB - FX_DEC))) : (u => u * 10 ** (FX_DEC - decB))
 
   return {
     lines: fly.createLineVAO(new Float32Array(lines)),
     quads: fly.createQuadVAO(new Float32Array(quads)),
     glyphs: fly.createGlyphVAO(new Float32Array(glyphs)),
+    digits: fly.createGlyphVAO(new Float32Array(digits)),
     glyphCount: glyphs.length / 12,
+    digitCount: digits.length / 12,
     lineCount: lines.length / 10,
-    live,
+    nRows, rollB, rollC, decB, toFx, iTot,
+    cursorCells,
   }
 }
 
-const hash1 = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453123; return s - Math.floor(s) }
+// ---- Live value texels --------------------------------------------------------------
+function writeRoll(out, o, st, dec) {
+  const aa = Math.abs(st.a), bb = Math.abs(st.b)
+  const neg = (st.s < 0.5 ? st.a : st.b) < 0 ? 1 : 0
+  out[o] = aa; out[o + 1] = bb; out[o + 2] = st.s
+  out[o + 3] = 0 + 2 * neg + 4 * topPlace(Math.max(aa, bb), dec)
+}
+function writeOdometer(out, o, u, dec) {
+  const neg = u < -1e-6 ? 1 : 0
+  const x = Math.round(Math.abs(u) * 1e4) / 1e4
+  const i = Math.floor(x)
+  out[o] = i; out[o + 1] = x - i; out[o + 2] = 0
+  out[o + 3] = 1 + 2 * neg + 4 * topPlace(Math.floor(x + 0.5), dec)
+}
+
+const stB = {a: 0, b: 0, s: 0, v: 0}
+const stC = {a: 0, b: 0, s: 0, v: 0}
+
+/** Fill one pooled sheet's texture row. Totals and FX are exact sums of what is shown. */
+function updateSheetValues(sh, phase, out, rowOff) {
+  let tB = 0, tC = 0, tF = 0
+  const n = sh.nRows
+  for (let r = 0; r < n; r++) {
+    rollState(sh.rollB[r], phase, stB)
+    rollState(sh.rollC[r], phase, stC)
+    writeRoll(out, rowOff + r * 4, stB, sh.decB)
+    writeRoll(out, rowOff + (n + r) * 4, stC, CALC.dec)
+    const fa = sh.toFx(stB.a), fb = sh.toFx(stB.b)
+    const fx = fa + (fb - fa) * stB.s + stC.v
+    writeOdometer(out, rowOff + (2 * n + r) * 4, fx, FX_DEC)
+    tB += stB.v; tC += stC.v; tF += fx
+  }
+  writeOdometer(out, rowOff + sh.iTot * 4, tB, sh.decB)
+  writeOdometer(out, rowOff + (sh.iTot + 1) * 4, tC, CALC.dec)
+  writeOdometer(out, rowOff + (sh.iTot + 2) * 4, tF, FX_DEC)
+}
 
 function mul4(a, b) {
   const o = new Float32Array(16)
@@ -378,59 +532,11 @@ function mul4(a, b) {
   return o
 }
 
-const LIVE_SCALE = 0.62
-const LIVE_ALPHA = 0.96
-
-/** Characters that fit in a live cell (same metrics as writeGlyphs). */
-function liveMaxChars(cell) {
-  const adv = (cell.y1 - cell.y0) * LIVE_SCALE * 0.60
-  return Math.max(1, Math.floor(((cell.x1 - cell.x0) - 0.03) / Math.max(1e-4, adv)))
-}
-
-/**
- * Write one cell's text into a preallocated Float32Array (12 floats per glyph),
- * starting at glyph index n. Returns the new glyph count. No per-frame allocation.
- */
-function writeGlyphs(out, n, str, cell) {
-  const {x0, x1, y0: yBot, y1: yTop, align, role, rowSeed, colSeed} = cell
-  const h = (yTop - yBot) * LIVE_SCALE
-  const adv = h * 0.60
-  const gw = h * 0.92
-  const len = Math.min(str.length, cell.maxChars)
-  const totalW = len * adv
-  let x = align === 1 ? (x1 - 0.02 - totalW) : (x0 + 0.02)
-  const y = (yBot + yTop - h) * 0.5
-  for (let i = 0; i < len; i++) {
-    const code = str.charCodeAt(i)
-    if (code > FIRST_CHAR && code <= LAST_CHAR) {
-      const idx = code - FIRST_CHAR
-      const k = n * 12
-      out[k] = x - (gw - adv) * 0.5; out[k + 1] = y; out[k + 2] = gw; out[k + 3] = h
-      out[k + 4] = (idx % ATLAS_COLS) / ATLAS_COLS
-      out[k + 5] = ((idx / ATLAS_COLS) | 0) / ATLAS_ROWS
-      out[k + 6] = 1 / ATLAS_COLS; out[k + 7] = 1 / ATLAS_ROWS
-      out[k + 8] = role; out[k + 9] = rowSeed; out[k + 10] = colSeed; out[k + 11] = LIVE_ALPHA
-      n++
-    }
-    x += adv
-  }
-  return n
-}
-
-/** Live value text. `phase` is an integrated recalc phase, so knob changes never jump it. */
-function liveText(cell, phase) {
-  const v = cell.base + cell.amp * Math.sin(phase * cell.rate + cell.phase)
-  if (cell.formula) {
-    // Result first so the part that changes is never the part that gets truncated.
-    return v.toFixed(cell.dec) + ' ' + cell.formula
-  }
-  const n = Math.abs(v).toFixed(cell.dec)
-  return (cell.signed ? (v >= 0 ? '+' : '-') : '') + n
-}
-
 // Deterministic per-sheet-instance offsets so each sheet's cursor and progress bar
 // run on their own phase (no synchronized marching, no jumps between stations).
 const instanceSeed = (k, s) => hash1(k * 4.17 + s * 1.31 + 0.5)
+
+const POOL_SIZE = 8
 
 export class TablesFlyWorld {
   constructor(fly) {
@@ -448,39 +554,43 @@ export class TablesFlyWorld {
 
   async load(onStatus) {
     if (this.ready) return
+    const gl = this.fly.gl
     onStatus && onStatus('GENERATING SDF GLYPH ATLAS')
-    this.atlasTex = buildSdfAtlas(this.fly.gl)
+    this.atlasTex = buildSdfAtlas(gl)
     onStatus && onStatus('BUILDING SPREADSHEET SHEETS')
-    const poolSize = 8
-    let totalGlyphs = 0, totalLines = 0
-    for (let i = 0; i < poolSize; i++) {
+    let totalGlyphs = 0, totalLines = 0, totalDigits = 0
+    for (let i = 0; i < POOL_SIZE; i++) {
       const sh = buildSheetGeometry(this.fly, 1001 + i * 37)
+      sh.row = i
       this.sheets.push(sh)
       totalGlyphs += sh.glyphCount
       totalLines += sh.lineCount
+      totalDigits += sh.digitCount
     }
     this.stats = {
-      sheetsInPool: poolSize,
-      avgGlyphsPerSheet: Math.round(totalGlyphs / poolSize),
-      avgLinesPerSheet: Math.round(totalLines / poolSize),
+      sheetsInPool: POOL_SIZE,
+      avgGlyphsPerSheet: Math.round(totalGlyphs / POOL_SIZE),
+      avgDigitSlotsPerSheet: Math.round(totalDigits / POOL_SIZE),
+      avgLinesPerSheet: Math.round(totalLines / POOL_SIZE),
       atlasSize: `${ATLAS_W}x${ATLAS_H}`,
     }
-    // One dynamic live-digit buffer per pooled sheet, sized for its worst case.
-    // Every visible sheet instance draws its live cells (no empty-then-full pop-in).
-    for (const sh of this.sheets) {
-      let cap = 0
-      for (const cell of sh.live) { cell.maxChars = liveMaxChars(cell); cap += cell.maxChars }
-      sh.liveCpu = new Float32Array(Math.max(1, cap) * 12)
-      sh.liveVao = this.fly.createDynamicGlyphVAO(cap)
-      sh.liveFrame = -1
-    }
+    // Live values: one RGBA32F texel per value, one texture row per pooled sheet.
+    this.vals = new Float32Array(VALS_W * POOL_SIZE * 4)
+    this.valsTex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, this.valsTex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, VALS_W, POOL_SIZE, 0, gl.RGBA, gl.FLOAT, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+
     this.marker = this.fly.createQuadVAO(new Float32Array([0, 0, 0.03, 0.5, 0.5, 0, 3, 3, 0.4, 0.42]))
     // Integrated phases (advanced by dt × speed each frame). Changing a speed knob
     // changes the rate only, so values, cursor and progress never jump.
     this.recalcPhase = 0
     this.cursorPhase = 0
     this.progressPhase = 0
-    this.frameNo = 0
     this.ready = true
   }
 
@@ -493,50 +603,49 @@ export class TablesFlyWorld {
     const fogEnd = frame.fogEnd
     const tFrame = {...frame, fogEnd, nearFade0: 0.18, nearFade1: 0.7}
     const density = Math.max(0.35, Math.min(1.0, cfg.tableDensity ?? 1))
+    // Sheet half-size is 1.03 × 0.66 at sc 0.58, so these spots never overlap.
     const spots = density > 0.62
-      ? [[-1.05, 0.62], [1.05, 0.62], [-1.05, -0.62], [1.05, -0.62]]
-      : [[-0.95, 0], [0.95, 0]]
+      ? [[-1.16, 0.74], [1.16, 0.74], [-1.16, -0.74], [1.16, -0.74]]
+      : [[-1.12, 0], [1.12, 0]]
+    const sc = 0.58
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     const recalc = cfg.tableRecalc ?? 0.85
     this.recalcPhase += dt * (0.28 + recalc * 0.55)
     this.cursorPhase += dt * 0.55 * (cfg.tableCursor ?? 0.7)
     this.progressPhase += dt * (0.45 + recalc * 0.35)
-    this.frameNo++
 
     const kMin = Math.floor((flyZ - 0.1) / sheetGap)
     const kMax = Math.floor((flyZ + fogEnd) / sheetGap)
 
     const visible = []
+    const used = new Set()
     for (let k = kMin; k <= kMax; k++) {
       const d = k * sheetGap
       if (d < flyZ + 0.12 || d > flyZ + fogEnd) continue
-      const sc = 0.58
       for (let s = 0; s < spots.length; s++) {
-        const sh = this.sheets[(((k * 4 + s) % this.sheets.length) + this.sheets.length) % this.sheets.length]
-        const offX = spots[s][0] * sc
-        const offY = spots[s][1] * sc
+        const sh = this.sheets[(((k * 4 + s) % POOL_SIZE) + POOL_SIZE) % POOL_SIZE]
         // Camera-relative: a sheet at flight distance d sits at view z = flyZ - d.
-        const model = mat4Plane(offX, offY, flyZ - d, 0, sc, sc, 1)
+        const model = mat4Plane(spots[s][0], spots[s][1], flyZ - d, 0, sc, sc, 1)
         visible.push({sh, model, hueOff: k * 0.33 + s * 0.08, k, s})
+        used.add(sh)
       }
     }
+    if (!visible.length) return
 
-    // Pass 1: Translucent header / totals / active-cell highlight backing quads,
-    // then each sheet's own cell cursor and progress strip (quad program still bound).
+    // Pass 1: backing quads and live sparklines, then each sheet's cursor + progress strip.
     const pQuad = this.fly.progQuad
     this.fly.bindCommon(pQuad, tFrame)
+    if (pQuad.u.uAnim) gl.uniform1f(pQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
     for (const v of visible) {
       gl.uniformMatrix4fv(pQuad.u.uModel, false, v.model)
       gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.quads.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
     }
-
     if ((cfg.tableCursor ?? 0) > 0.02) {
       gl.bindVertexArray(this.marker.vao)
       for (const v of visible) {
-        const cells = v.sh.live
-        if (!cells || !cells.length) continue
+        const cells = v.sh.cursorCells
         const seed = instanceSeed(v.k, v.s)
         const n = cells.length
         const pos = ((this.cursorPhase + seed * n) % n + n) % n
@@ -554,14 +663,14 @@ export class TablesFlyWorld {
         gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, local))
         gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-        const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + seed * 6.2831853)
+        const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + seed * TAU)
         const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
         gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
       }
     }
 
-    // Pass 2: Dense spreadsheet gridlines & double totals frame
+    // Pass 2: gridlines and the double totals rule
     const pLine = this.fly.progLine
     this.fly.bindCommon(pLine, tFrame)
     for (const v of visible) {
@@ -571,7 +680,7 @@ export class TablesFlyWorld {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.lines.count)
     }
 
-    // Pass 3: static glyphs, full set (density chooses how many sheets, never which digits)
+    // Pass 3: static text (density chooses how many sheets, never which digits)
     const pGlyph = this.fly.progGlyph
     this.fly.bindCommon(pGlyph, tFrame)
     gl.activeTexture(gl.TEXTURE0)
@@ -584,23 +693,23 @@ export class TablesFlyWorld {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.glyphs.count)
     }
 
-    // Pass 4: rolling digits and formula results on EVERY visible sheet.
-    // Each pooled sheet's text is rebuilt at most once per frame into its own
-    // preallocated buffer, then drawn for every instance that uses it.
+    // Pass 4: rolling digits on every visible sheet. One small texture upload per frame.
+    for (const sh of used) updateSheetValues(sh, this.recalcPhase, this.vals, sh.row * VALS_W * 4)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, this.valsTex)
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, VALS_W, POOL_SIZE, gl.RGBA, gl.FLOAT, this.vals)
+    const pDigit = this.fly.progDigit
+    this.fly.bindCommon(pDigit, tFrame)
+    gl.uniform1i(pDigit.u.uAtlas, 0)
+    gl.uniform1i(pDigit.u.uVals, 1)
     for (const v of visible) {
-      const sh = v.sh
-      if (!sh.live.length) continue
-      if (sh.liveFrame !== this.frameNo) {
-        sh.liveFrame = this.frameNo
-        let n = 0
-        for (const cell of sh.live) n = writeGlyphs(sh.liveCpu, n, liveText(cell, this.recalcPhase), cell)
-        this.fly.writeGlyphs(sh.liveVao, sh.liveCpu, n)
-      }
-      if (!sh.liveVao.count) continue
-      gl.bindVertexArray(sh.liveVao.vao)
-      gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
-      gl.uniform1f(pGlyph.u.uHue, wrapPhase(frame.hue + v.hueOff))
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, sh.liveVao.count)
+      gl.uniformMatrix4fv(pDigit.u.uModel, false, v.model)
+      gl.uniform1f(pDigit.u.uHue, wrapPhase(frame.hue + v.hueOff))
+      gl.uniform1i(pDigit.u.uSheetRow, v.sh.row)
+      gl.bindVertexArray(v.sh.digits.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.digits.count)
     }
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
   }
 }

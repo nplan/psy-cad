@@ -51,10 +51,11 @@ export const KNOB_GROUPS = [
     title: 'Vis type · Mechanical',
     world: 'mech',
     knobs: [
-      {key: 'mechSpacing', label: 'Line spacing',  min: 0.35, max: 2.4, step: 0.05, def: 1.00},
+      {key: 'mechSpacing', label: 'Copy spacing',  min: 0.35, max: 2.4, step: 0.05, def: 1.00},
+      {key: 'mechLane',    label: 'Lane width',    min: 0.3,  max: 2.5, step: 0.05, def: 1.00},
       {key: 'mechDensity', label: 'Edge density',  min: 0.25, max: 1.0, step: 0.05, def: 1.00},
-      {key: 'mechExplode', label: 'Explode',       min: 0.0,  max: 1.6, step: 0.05, def: 0.18},
-      {key: 'mechYaw',     label: 'Copy yaw',      min: 0.0,  max: 1.5, step: 0.05, def: 0.35},
+      {key: 'mechExplode', label: 'Explode',       min: 0.0,  max: 1.6, step: 0.05, def: 0.55},
+      {key: 'mechTurn',    label: 'Turntable',     min: 0.0,  max: 2.0, step: 0.05, def: 0.60},
     ],
   },
   {
@@ -115,7 +116,8 @@ export const ALL_KNOBS = KNOB_GROUPS.flatMap(g => g.knobs)
 export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 
 // v4 (Phase A+B): single tone-map pass, joyful grade, PCB as the starting world.
-export const CONFIG_VERSION = 4
+// v5 (Phase C): per-part mechanical explode, turntable and lane knobs.
+export const CONFIG_VERSION = 5
 
 // The tone curve changed in v4, so saved grade values from older configs no longer
 // mean the same thing. Those keys fall back to the new defaults once.
@@ -158,7 +160,7 @@ export const BUILTIN_PRESETS = {
   'Exploded Line': {
     ...structuredClone(DEFAULTS),
     cadType: 'mech', sampleId: 'mech-voron',
-    mechSpacing: 1.35, mechExplode: 0.85, mechYaw: 0.55,
+    mechSpacing: 1.35, mechExplode: 1.05, mechTurn: 0.85, mechLane: 1.2,
     flySpeed: 0.62, flyFov: 68, bloom: 0.64, trails: 0.3,
   },
 }
@@ -195,6 +197,11 @@ function migrateRaw(raw) {
     // Start on the PCB world once after the upgrade; later choices are remembered again.
     delete src.cadType
     delete src.sampleId
+  }
+  if (ver < 5) {
+    // v5 explode moves real parts (different scale) and copy yaw became the turntable.
+    delete src.mechExplode
+    delete src.mechYaw
   }
   return src
 }

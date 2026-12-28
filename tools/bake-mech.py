@@ -1,271 +1,380 @@
 #!/usr/bin/env python3
-"""Bake a STEP assembly into a compact Psy-CAD mechanical edge file.
+"""Bake a STEP assembly into a compact Psy-CAD mechanical edge file (MCH4).
 
 Extracts exact B-rep topological edges (lines, circles, arcs, splines) with
-OpenCascade, tessellates curves by tangential deflection, and writes a
-deflated PSYZ/MCH3 polyline. Mesh triangle edges are never used.
+OpenCascade, tessellates each curve by tangential deflection, and writes whole
+edges (polylines) with a part id per assembly instance. Mesh triangle edges are
+never used.
+
+What v4 changes compared with the MCH3 baker:
+  * Per-part ids. Every leaf instance in the assembly tree is its own part, with a
+    baked centroid, so the viewer can explode and glint whole parts.
+  * Whole edges, not loose segments. An edge's segments stay consecutive and the
+    first one is flagged, so arcs and circles are never drawn as broken dashes.
+    Short tessellation steps are merged into the next point instead of dropped,
+    which used to leave gaps.
+  * Importance order. Edges are sorted by length × role weight, so any prefix of
+    the file is a clean level of detail (silhouette first). Small hole circles
+    (radius < 3.2 mm) are capped to a share of the budget instead of filling it.
+  * Seam edges (the construction line along a cylinder or sphere) are skipped.
+  * The PSYZ payload is zlib-wrapped, matching the shipped assets. The viewer
+    accepts zlib and raw deflate either way.
+
+The viewer (src/worlds/mech-parse.js) still reads legacy MCH3 files.
 
 Usage:
   python3 tools/bake-mech.py INPUT.step public/data/mech-name.bin
+Requires OpenCascade via CadQuery's OCP package for reading STEP. The packing,
+ranking and writing helpers below do not, so they can be tested without it.
 """
+import math
 import struct
 import sys
 import time
 import zlib
 from pathlib import Path
 
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.GCPnts import GCPnts_TangentialDeflection
-from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
-from OCP.IFSelect import IFSelect_RetDone
-from OCP.STEPCAFControl import STEPCAFControl_Reader
-from OCP.TCollection import TCollection_ExtendedString
-from OCP.TDF import TDF_Label, TDF_LabelSequence
-from OCP.TDocStd import TDocStd_Document
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopLoc import TopLoc_Location
-from OCP.TopoDS import TopoDS
-from OCP.XCAFApp import XCAFApp_Application
-from OCP.XCAFDoc import XCAFDoc_DocumentTool
-from OCP.gp import gp_Pnt
+LINEAR_DEFL = 0.42      # mm chord error
+ANGULAR_DEFL = 0.40     # radians
+MIN_STEP_MM = 0.22      # tessellation steps shorter than this are merged forward
+MAX_PTS = 18            # points per curved edge
+MAX_SEGS = 130000       # segment budget for the whole file
+SMALL_CIRCLE_SHARE = 0.12
+MAX_PARTS = 65535
+ROLE_WEIGHT = {0: 1.0, 1: 1.1, 2: 0.9, 3: 0.3, 4: 0.75}
 
-LINEAR_DEFL = 0.42   # mm chord error
-ANGULAR_DEFL = 0.40  # radians
-MIN_EDGE_MM = 0.22
-MAX_PTS = 18
-MAX_SEGS = 130000
+# Roles: 0 line, 1 large circle, 2 other curve, 3 small circle (<3.2 mm), 4 medium circle.
 
 
-def load_doc(path):
-    app = XCAFApp_Application.GetApplication_s()
-    doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+# ---------------------------------------------------------------------------------------
+#  OpenCascade side (only imported when a STEP file is actually baked)
+# ---------------------------------------------------------------------------------------
+def _ocp():
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_TangentialDeflection
+    from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Line
+    from OCP.IFSelect import IFSelect_RetDone
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDF import TDF_Label, TDF_LabelSequence
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+    from OCP.XCAFApp import XCAFApp_Application
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.gp import gp_Pnt
+    return locals()
+
+
+def shape_key(s):
+    """Stable identity for a located shape across OCP versions."""
+    for fn in (lambda: s.HashCode(2147483647), lambda: hash(s)):
+        try:
+            return fn()
+        except Exception:
+            pass
+    return id(s)
+
+
+def load_doc(path, O):
+    app = O["XCAFApp_Application"].GetApplication_s()
+    doc = O["TDocStd_Document"](O["TCollection_ExtendedString"]("MDTV-XCAF"))
     app.InitDocument(doc)
-    reader = STEPCAFControl_Reader()
+    reader = O["STEPCAFControl_Reader"]()
     reader.SetNameMode(True)
     status = reader.ReadFile(str(path))
-    if status != IFSelect_RetDone:
+    if status != O["IFSelect_RetDone"]:
         raise RuntimeError(f"STEP read failed ({status}) for {path}")
     if not reader.Transfer(doc):
         raise RuntimeError(f"STEP transfer failed for {path}")
     # Keep the document alive: the shape tool is only a view onto it.
-    return doc, XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    return doc, O["XCAFDoc_DocumentTool"].ShapeTool_s(doc.Main())
 
 
-def edge_segments(edge):
+def edge_polyline(edge, O):
+    """Tessellate one topological edge. Returns (points, role) or None."""
+    BRep_Tool = O["BRep_Tool"]
     if BRep_Tool.Degenerated_s(edge):
-        return []
+        return None
     try:
-        curve = BRepAdaptor_Curve(edge)
-    except Exception:
-        return []
-    try:
-        td = GCPnts_TangentialDeflection(curve, ANGULAR_DEFL, LINEAR_DEFL, 2, 1.0e-6, MAX_PTS)
+        curve = O["BRepAdaptor_Curve"](edge)
+        td = O["GCPnts_TangentialDeflection"](curve, ANGULAR_DEFL, LINEAR_DEFL, 2, 1.0e-6, MAX_PTS)
         n = td.NbPoints()
     except Exception:
-        return []
+        return None
     if n < 2:
-        return []
+        return None
     ctype = curve.GetType()
-    radius = curve.Circle().Radius() if ctype == GeomAbs_Circle else 0.0
-    if ctype == GeomAbs_Circle:
+    if ctype == O["GeomAbs_Circle"]:
+        radius = curve.Circle().Radius()
         role = 3 if radius < 3.2 else 4 if radius < 14.0 else 1
-    elif ctype == GeomAbs_Line:
+    elif ctype == O["GeomAbs_Line"]:
         role = 0
     else:
         role = 2
-    pts = []
+    raw = []
     for i in range(1, n + 1):
         p = td.Value(i)
-        pts.append((p.X(), p.Y(), p.Z()))
-    out = []
-    for a, b in zip(pts, pts[1:]):
-        dx = b[0] - a[0]
-        dy = b[1] - a[1]
-        dz = b[2] - a[2]
-        if dx * dx + dy * dy + dz * dz < MIN_EDGE_MM * MIN_EDGE_MM:
-            continue
-        out.append((a[0], a[1], a[2], b[0], b[1], b[2], role))
+        raw.append((p.X(), p.Y(), p.Z()))
+    pts = merge_short_steps(raw, MIN_STEP_MM)
+    return (pts, role) if len(pts) >= 2 else None
+
+
+def shape_edges(shape, O):
+    """Edges of one shape as polylines, skipping seam edges."""
+    seams = set()
+    fexp = O["TopExp_Explorer"](shape, O["TopAbs_FACE"])
+    while fexp.More():
+        face = O["TopoDS"].Face_s(fexp.Current())
+        eexp = O["TopExp_Explorer"](face, O["TopAbs_EDGE"])
+        while eexp.More():
+            e = O["TopoDS"].Edge_s(eexp.Current())
+            try:
+                if O["BRep_Tool"].IsClosed_s(e, face):
+                    seams.add(shape_key(e))
+            except Exception:
+                pass
+            eexp.Next()
+        fexp.Next()
+    out, seen = [], set()
+    exp = O["TopExp_Explorer"](shape, O["TopAbs_EDGE"])
+    while exp.More():
+        e = O["TopoDS"].Edge_s(exp.Current())
+        k = shape_key(e)
+        exp.Next()
+        if k in seen or k in seams:
+            continue   # each edge is shared by two faces; draw it once
+        seen.add(k)
+        pl = edge_polyline(e, O)
+        if pl:
+            out.append(pl)
     return out
 
 
-def walk(shape_tool, label, loc, out_segs, seen_shapes, stats):
-    if shape_tool.IsAssembly_s(label):
-        comps = TDF_LabelSequence()
-        shape_tool.GetComponents_s(label, comps)
-        for i in range(1, comps.Length() + 1):
-            comp = comps.Value(i)
-            next_loc = loc.Multiplied(shape_tool.GetLocation_s(comp))
-            ref = TDF_Label()
-            if shape_tool.GetReferredShape_s(comp, ref):
-                walk(shape_tool, ref, next_loc, out_segs, seen_shapes, stats)
+def collect_instances(shape_tool, O):
+    """Walk the assembly tree. Each leaf instance becomes one part.
+
+    Returns a list of edges: dicts {pts, role, part}. Geometry shared by several
+    instances is tessellated once and transformed per instance.
+    """
+    cache = {}
+    edges = []
+    counter = [0]
+    TDF_Label, TDF_LabelSequence = O["TDF_Label"], O["TDF_LabelSequence"]
+
+    def emit(shape, loc):
+        proto = shape.Located(O["TopLoc_Location"]())
+        key = shape_key(proto)
+        local = cache.get(key)
+        if local is None:
+            local = shape_edges(proto, O)
+            cache[key] = local
+        if not local:
+            return
+        part = min(counter[0], MAX_PARTS - 1)
+        counter[0] += 1
+        trsf = loc.Transformation()
+        ident = loc.IsIdentity()
+        for pts, role in local:
+            if ident:
+                tp = list(pts)
             else:
-                walk(shape_tool, comp, next_loc, out_segs, seen_shapes, stats)
-        return
+                tp = []
+                for x, y, z in pts:
+                    p = O["gp_Pnt"](x, y, z)
+                    p.Transform(trsf)
+                    tp.append((p.X(), p.Y(), p.Z()))
+            edges.append({"pts": tp, "role": role, "part": part})
+        if counter[0] % 200 == 0:
+            print(f"  parts {counter[0]}  edges {len(edges)}", flush=True)
 
-    shape = shape_tool.GetShape_s(label)
-    if shape is None or shape.IsNull():
-        return
-    key = shape.TShape().this
-    local = seen_shapes.get(key)
-    if local is None:
-        local = []
-        exp = TopExp_Explorer(shape, TopAbs_EDGE)
-        while exp.More():
-            edge = TopoDS.Edge_s(exp.Current())
-            local.extend(edge_segments(edge))
-            exp.Next()
-            stats["edges"] += 1
-            if stats["edges"] % 4000 == 0:
-                print(f"  edges {stats['edges']}  unique shapes {len(seen_shapes)}  segs {len(out_segs)}", flush=True)
-        seen_shapes[key] = local
-        stats["shapes"] += 1
-    if not local:
-        return
-    stats["instances"] += 1
-    trsf = loc.Transformation()
-    ident = loc.IsIdentity()
-    for x0, y0, z0, x1, y1, z1, role in local:
-        if ident:
-            out_segs.append((x0, y0, z0, x1, y1, z1, role))
-        else:
-            p0 = gp_Pnt(x0, y0, z0)
-            p1 = gp_Pnt(x1, y1, z1)
-            p0.Transform(trsf)
-            p1.Transform(trsf)
-            out_segs.append((p0.X(), p0.Y(), p0.Z(), p1.X(), p1.Y(), p1.Z(), role))
+    def walk(label, loc):
+        if shape_tool.IsAssembly_s(label):
+            comps = TDF_LabelSequence()
+            shape_tool.GetComponents_s(label, comps)
+            for i in range(1, comps.Length() + 1):
+                comp = comps.Value(i)
+                next_loc = loc.Multiplied(shape_tool.GetLocation_s(comp))
+                ref = TDF_Label()
+                walk(ref if shape_tool.GetReferredShape_s(comp, ref) else comp, next_loc)
+            return
+        shape = shape_tool.GetShape_s(label)
+        if shape is None or shape.IsNull():
+            return
+        emit(shape, loc.Multiplied(shape.Location()))
+
+    roots = TDF_LabelSequence()
+    shape_tool.GetFreeShapes(roots)
+    for i in range(1, roots.Length() + 1):
+        walk(roots.Value(i), O["TopLoc_Location"]())
+    return edges, counter[0]
 
 
-def dedup(segs):
-    """Drop coincident mate edges. Quantize to 0.08 mm."""
-    keep = []
-    seen = set()
-    q = 12.5  # 1/0.08
+# ---------------------------------------------------------------------------------------
+#  Pure helpers (no OpenCascade needed; covered by the local tests)
+# ---------------------------------------------------------------------------------------
+def merge_short_steps(pts, min_step):
+    """Drop interior points closer than min_step to the last kept point.
 
-    def key_pt(x, y, z):
-        return (int(round(x * q)), int(round(y * q)), int(round(z * q)))
+    The last point is always kept, so the polyline still ends exactly on the
+    edge's vertex and neighbouring edges stay joined.
+    """
+    if len(pts) < 2:
+        return list(pts)
+    out = [pts[0]]
+    for p in pts[1:-1]:
+        if math.dist(p, out[-1]) >= min_step:
+            out.append(p)
+    last = pts[-1]
+    if math.dist(last, out[-1]) < 1e-9:
+        return out if len(out) >= 2 else []
+    if len(out) >= 2 and math.dist(last, out[-1]) < min_step * 0.5:
+        out[-1] = last   # snap the final short step onto the vertex
+    else:
+        out.append(last)
+    return out
 
-    for s in segs:
-        a = key_pt(s[0], s[1], s[2])
-        b = key_pt(s[3], s[4], s[5])
-        k = (a, b) if a <= b else (b, a)
+
+def edge_length(pts):
+    return sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+
+
+def dedup_edges(edges, quant=0.08):
+    """Drop coincident mate edges (same endpoints and midpoint within quant mm)."""
+    q = 1.0 / quant
+    kp = lambda p: (round(p[0] * q), round(p[1] * q), round(p[2] * q))
+    seen, keep = set(), []
+    for e in edges:
+        pts = e["pts"]
+        a, b, m = kp(pts[0]), kp(pts[-1]), kp(pts[len(pts) // 2])
+        k = (min(a, b), max(a, b), m)
         if k in seen:
             continue
         seen.add(k)
-        keep.append(s)
+        keep.append(e)
     return keep
 
 
-def orient_and_scale(segs):
-    xs = [s[0] for s in segs] + [s[3] for s in segs]
-    ys = [s[1] for s in segs] + [s[4] for s in segs]
-    zs = [s[2] for s in segs] + [s[5] for s in segs]
-    mins = [min(xs), min(ys), min(zs)]
-    maxs = [max(xs), max(ys), max(zs)]
+def orient_and_scale(edges):
+    """Longest dimension becomes the flight axis (Z); the cross-section spans 2.15 units."""
+    mins = [math.inf] * 3
+    maxs = [-math.inf] * 3
+    for e in edges:
+        for p in e["pts"]:
+            for i in range(3):
+                mins[i] = min(mins[i], p[i])
+                maxs[i] = max(maxs[i], p[i])
     spans = [maxs[i] - mins[i] for i in range(3)]
-    # Longest dimension becomes the flight axis (Z). The other two fill the view.
     order = sorted(range(3), key=lambda i: spans[i])
-    ix, iy, iz = order[0], order[1], order[2]
+    ix, iy, iz = order
     if spans[iy] < spans[ix]:
         ix, iy = iy, ix
     cx = [(mins[i] + maxs[i]) * 0.5 for i in range(3)]
-    cross = max(spans[ix], spans[iy], 1.0)
-    scale = 2.15 / cross
+    scale = 2.15 / max(spans[ix], spans[iy], 1.0)
+    for e in edges:
+        e["pts"] = [((p[ix] - cx[ix]) * scale, (p[iy] - cx[iy]) * scale, (p[iz] - cx[iz]) * scale) for p in e["pts"]]
+    return edges
 
-    def conv(pt):
-        d = [pt[i] - cx[i] for i in range(3)]
-        return (d[ix] * scale, d[iy] * scale, d[iz] * scale)
 
+def rank_and_cap(edges, max_segs=MAX_SEGS, small_share=SMALL_CIRCLE_SHARE):
+    """Sort whole edges by importance and keep as many as fit the segment budget."""
+    for e in edges:
+        e["len"] = edge_length(e["pts"])
+        e["score"] = e["len"] * ROLE_WEIGHT.get(e["role"], 0.8)
+    ranked = sorted(edges, key=lambda e: e["score"], reverse=True)
+    small_cap = int(max_segs * small_share)
+    used = small = 0
     out = []
-    for s in segs:
-        a = conv(s[0:3])
-        b = conv(s[3:6])
-        out.append((a[0], a[1], a[2], b[0], b[1], b[2], s[6]))
+    for e in ranked:
+        n = len(e["pts"]) - 1
+        if n <= 0 or used + n > max_segs:
+            continue
+        if e["role"] == 3:
+            if small + n > small_cap:
+                continue
+            small += n
+        out.append(e)
+        used += n
     return out
 
 
-def cap_segments(segs):
-    if len(segs) <= MAX_SEGS:
-        return segs
-    # Keep circles/arcs (fasteners, fillets) and the longest remaining edges.
-    def score(s):
-        dx = s[3] - s[0]
-        dy = s[4] - s[1]
-        dz = s[5] - s[2]
-        length = (dx * dx + dy * dy + dz * dz) ** 0.5
-        bonus = 0.35 if s[6] in (2, 3, 4) else 0.0
-        return length + bonus
-    ranked = sorted(segs, key=score, reverse=True)
-    return ranked[:MAX_SEGS]
-
-
-def write_bin(segs, path):
-    xs = [s[0] for s in segs] + [s[3] for s in segs]
-    ys = [s[1] for s in segs] + [s[4] for s in segs]
-    zs = [s[2] for s in segs] + [s[5] for s in segs]
+def write_bin(edges, path):
+    """Write PSYZ(zlib(MCH4))."""
+    xs, ys, zs = [], [], []
+    for e in edges:
+        for p in e["pts"]:
+            xs.append(p[0]); ys.append(p[1]); zs.append(p[2])
     bounds = (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
     spans = [max(bounds[i + 3] - bounds[i], 1e-6) for i in range(3)]
 
     def q(v, i):
-        t = (v - bounds[i]) / spans[i]
-        return max(0, min(65535, int(round(t * 65535))))
+        return max(0, min(65535, int(round((v - bounds[i]) / spans[i] * 65535))))
 
-    raw = bytearray()
-    raw += b"MCH3"
-    raw += struct.pack("<I", len(segs))
+    # Compact part ids in order of first appearance; length-weighted centroids.
+    remap, acc = {}, []
+    for e in edges:
+        pid = remap.setdefault(e["part"], len(remap))
+        if pid == len(acc):
+            acc.append([0.0, 0.0, 0.0, 0.0])
+        for a, b in zip(e["pts"], e["pts"][1:]):
+            w = math.dist(a, b) + 1e-9
+            c = acc[pid]
+            c[0] += (a[0] + b[0]) * 0.5 * w
+            c[1] += (a[1] + b[1]) * 0.5 * w
+            c[2] += (a[2] + b[2]) * 0.5 * w
+            c[3] += w
+    n_parts = min(len(acc), MAX_PARTS)
+    n_segs = sum(len(e["pts"]) - 1 for e in edges)
+
+    raw = bytearray(b"MCH4")
+    raw += struct.pack("<III", n_segs, n_parts, 0)
     raw += struct.pack("<6f", *bounds)
-    for s in segs:
-        raw += struct.pack(
-            "<6HB",
-            q(s[0], 0), q(s[1], 1), q(s[2], 2),
-            q(s[3], 0), q(s[4], 1), q(s[5], 2),
-            int(s[6]) & 255,
-        )
-    co = zlib.compressobj(9, zlib.DEFLATED, -15)
-    comp = co.compress(raw) + co.flush()
-    out = bytearray()
-    out += b"PSYZ"
-    out += struct.pack("<I", len(raw))
-    out += struct.pack("<I", 0)
-    out += comp
+    for c in acc[:n_parts]:
+        w = c[3] or 1.0
+        raw += struct.pack("<4H", q(c[0] / w, 0), q(c[1] / w, 1), q(c[2] / w, 2), 0)
+    for e in edges:
+        pid = min(remap[e["part"]], n_parts - 1)
+        role = int(e["role"]) & 7
+        pts = e["pts"]
+        for i, (a, b) in enumerate(zip(pts, pts[1:])):
+            flags = 1 if i == 0 else 0
+            raw += struct.pack("<6HBBH", q(a[0], 0), q(a[1], 1), q(a[2], 2), q(b[0], 0), q(b[1], 1), q(b[2], 2), role, flags, pid)
+    comp = zlib.compress(bytes(raw), 9)   # zlib header (0x78), same as the shipped assets
+    out = bytearray(b"PSYZ") + struct.pack("<II", len(raw), 0) + comp
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(out)
-    print(f"Wrote {path}: {len(out)/1024:.1f} KB deflated (raw {len(raw)/1024:.1f} KB, {len(segs)} segs)")
-    print(f"  world bounds X[{bounds[0]:.2f},{bounds[3]:.2f}] Y[{bounds[1]:.2f},{bounds[4]:.2f}] Z[{bounds[2]:.2f},{bounds[5]:.2f}]")
+    print(f"Wrote {path}: {len(out)/1024:.1f} KB (raw {len(raw)/1024:.1f} KB, {n_segs} segs, {len(edges)} edges, {n_parts} parts)")
+    return {"segs": n_segs, "edges": len(edges), "parts": n_parts, "bytes": len(out)}
+
+
+def bake_edges(edges, dst):
+    """Shared tail of the pipeline: dedup, orient, rank, write."""
+    print(f"Collected {len(edges)} edges")
+    edges = dedup_edges(edges)
+    print(f"After mate dedup: {len(edges)}")
+    edges = orient_and_scale(edges)
+    edges = rank_and_cap(edges)
+    print(f"After budget: {len(edges)} edges")
+    return write_bin(edges, dst)
 
 
 def main():
     if len(sys.argv) < 3:
         print("usage: bake-mech.py INPUT.step OUTPUT.bin", file=sys.stderr)
         sys.exit(2)
-    src = Path(sys.argv[1])
-    dst = Path(sys.argv[2])
+    src, dst = Path(sys.argv[1]), Path(sys.argv[2])
     t0 = time.time()
+    O = _ocp()
     print(f"Reading {src} ({src.stat().st_size/1e6:.1f} MB)")
-    doc, shape_tool = load_doc(src)
-    _keep_doc = doc
-    roots = TDF_LabelSequence()
-    shape_tool.GetFreeShapes(roots)
-    print(f"Free shapes: {roots.Length()} in {time.time()-t0:.1f}s")
-    segs = []
-    edges = 0
-    for i in range(1, roots.Length() + 1):
-        shape = shape_tool.GetShape_s(roots.Value(i))
-        exp = TopExp_Explorer(shape, TopAbs_EDGE)
-        while exp.More():
-            segs.extend(edge_segments(TopoDS.Edge_s(exp.Current())))
-            exp.Next()
-            edges += 1
-            if edges % 8000 == 0:
-                print(f"  edges {edges}  segs {len(segs)}", flush=True)
-    print(f"Collected {len(segs)} segs from {edges} topological edges")
-    segs = dedup(segs)
-    print(f"After mate dedup: {len(segs)}")
-    segs = orient_and_scale(segs)
-    segs = cap_segments(segs)
-    print(f"After cap: {len(segs)}")
-    write_bin(segs, dst)
+    doc, shape_tool = load_doc(src, O)
+    _keep_doc = doc  # noqa: F841  (the shape tool is a view onto the document)
+    edges, n_parts = collect_instances(shape_tool, O)
+    print(f"Walked {n_parts} part instances in {time.time()-t0:.1f}s")
+    bake_edges(edges, dst)
     print(f"Done in {time.time()-t0:.1f}s")
 
 

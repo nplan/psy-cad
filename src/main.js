@@ -547,6 +547,8 @@ window.__viz = {
     is3D: true,
     info: board.world ? board.world.stats : null,
   },
+  /** Dev/test access to the active world object (verification scripts only). */
+  world: () => (board ? board.world : null),
 }
 
 ;(async function boot() {
