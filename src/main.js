@@ -13,6 +13,8 @@ import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
 import {PcbFlyWorld} from './worlds/pcb-world.js'
 import {MechFlyWorld} from './worlds/mech-world.js'
 import {TablesFlyWorld} from './worlds/tables-world.js'
+import {DrawingFlyWorld} from './worlds/drawing-world.js'
+import {CodeFlyWorld} from './worlds/code-world.js'
 import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSampleId} from './config.js'
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
@@ -53,10 +55,14 @@ function registerWorlds(fly) {
   const pcbWorld = new PcbFlyWorld(fly)
   const fenrir = new MechFlyWorld(fly, 'fenrir')
   const tablesWorld = new TablesFlyWorld(fly)
+  const drawingWorld = new DrawingFlyWorld(fly)
+  const codeWorld = new CodeFlyWorld(fly)
   catalog.push(
     {id: 'wren-v', type: 'pcb3d', name: pcbWorld.meta.name, credit: pcbWorld.meta.credit, licence: 'CERN-OHL-W-2.0', is3D: true, world: pcbWorld},
     {id: 'mech-fenrir', type: 'mech', name: fenrir.meta.name, credit: fenrir.meta.credit, licence: 'CERN-OHL-P-2.0', is3D: true, world: fenrir},
     {id: 'tables-sdf', type: 'tables', name: tablesWorld.meta.name, credit: tablesWorld.meta.credit, licence: '', is3D: true, world: tablesWorld},
+    {id: 'mech-drawing', type: 'drawing', name: drawingWorld.meta.name, credit: drawingWorld.meta.credit, licence: 'CERN-OHL-P-2.0', is3D: true, world: drawingWorld},
+    {id: 'code', type: 'code', name: codeWorld.meta.name, credit: codeWorld.meta.credit, licence: '', is3D: true, world: codeWorld},
   )
 }
 
@@ -184,6 +190,8 @@ const S = {
 
 const TAU = Math.PI * 2
 const wrap = (x, p) => x - Math.floor(x / p) * p
+// Flight speed per world at the same knob value; the reading worlds pass more slowly.
+const WORLD_SPEED = {pcb3d: 1.02, mech: 0.9, tables: 1.12, drawing: 0.76, code: 0.76}
 const HALO_MIN_GAP = 0.45
 const HALO_ATTACK = 0.012
 const HALO_RELEASE = 0.22
@@ -260,7 +268,7 @@ function update(dt, audioDt = dt) {
   // livelier mood walks a little faster.
   S.hue += dt * cfg.hueDrift * (0.06 + 0.08 * mood.arousal * mood.live)
 
-  const worldSpeedBase = board && board.type === 'tables' ? 1.12 : board && board.type === 'mech' ? 0.9 : 1.02
+  const worldSpeedBase = (board && WORLD_SPEED[board.type]) || 1.02
   const targetVel = cfg.flySpeed * worldSpeedBase
   S.flyVel += (targetVel - S.flyVel) * (1 - Math.exp(-dt / 0.35))
   S.flyZ += dt * S.flyVel
@@ -319,7 +327,8 @@ function render(a) {
   const sA = screenAspect()
   const isTables = board.type === 'tables'
   const isMech = board.type === 'mech'
-  const swayScale = cfg.flySway * (isTables ? 0.38 : isMech ? 0.32 : 0.4)
+  const isGallery = board.type === 'drawing' || board.type === 'code'
+  const swayScale = cfg.flySway * (isTables ? 0.38 : isMech ? 0.32 : isGallery ? 0.28 : 0.4)
   const camX = Math.sin(S.swayPhase) * swayScale
   const camY = Math.cos(S.swayPhase * 0.73) * swayScale * 0.65
   const lookX = Math.sin(S.swayPhase + 0.45) * swayScale * 0.72
@@ -361,7 +370,8 @@ function render(a) {
   }
   // Trails decay per second, not per frame: 120 Hz ProMotion matches 60 Hz.
   const frames60 = clamp(dt, 0, 0.1) * 60
-  const decay60 = clamp(cfg.trails * 0.88, 0, 0.88)
+  // Small text smears easily, so the reading worlds keep only a hint of the trail.
+  const decay60 = clamp(cfg.trails * 0.88, 0, 0.88) * (isGallery ? 0.3 : 1)
   const trailU = {
     uDecay: Math.pow(decay60, frames60),
     uTrailShift: 1 - Math.pow(1 - clamp(cfg.trailShift, 0, 0.99), frames60),
@@ -550,6 +560,8 @@ function wire() {
     else if (k === '1') selectCadType('pcb3d')
     else if (k === '2') selectCadType('mech')
     else if (k === '3') selectCadType('tables')
+    else if (k === '4') selectCadType('drawing')
+    else if (k === '5') selectCadType('code')
     else if (k === 'n' || k === 'b') cycleSample(e.shiftKey ? -1 : 1)
     else if (k === 'g') S.manualGlitch = 0.65
     else if (k === 'escape') { togglePanel(false); dock && dock.closeMenus() }

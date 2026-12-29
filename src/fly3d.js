@@ -130,6 +130,17 @@ uniform vec3 uBands;
 // the PCB via tunnels, without touching its geometry or the shared colours.
 uniform float uAlphaMul;
 float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
+// Progressive drawing (Drawing plotter pen, Code typing): x = pen position, y = length of
+// the freshly drawn glow behind the pen. y = 0 is off, so every other world is unaffected.
+uniform vec2 uPen;
+// Vertical scroll inside a clip window (Code panes): x = offset, y..z = visible sheet-space
+// range, w = edge fade height. w = 0 is off.
+uniform vec4 uScroll;
+float penShow(float s) { return uPen.y > 0.0 ? clamp((uPen.x - s) / (uPen.y * 0.18), 0.0, 1.0) : 1.0; }
+float penGlow(float s) { return uPen.y > 0.0 ? exp(-max(0.0, uPen.x - s) / uPen.y) : 0.0; }
+float scrollFade(float y) {
+  return uScroll.w > 0.0 ? smoothstep(uScroll.y, uScroll.y + uScroll.w, y) * (1.0 - smoothstep(uScroll.z - uScroll.w, uScroll.z, y)) : 1.0;
+}
 float bandGain(float role) {
   if (role < 0.5) return uBands.y;              // primary lines: mids
   if (role < 1.5) return uBands.x;              // bottom copper / large circles: lows
@@ -147,7 +158,8 @@ vec3 roleColor(float role, float huePhase, vec3 cA, vec3 cB, vec3 cC, vec3 cD, v
   if (role < 2.5) return mix(cE, cF, h);         // 2: inner copper / muon spectrometer
   if (role < 3.5) return cB;                      // 3: accent / pad
   if (role < 4.5) return cF;                      // 4: via / forward
-  return mix(cD, cE, 0.5);                        // 5: silk / grid / frame
+  if (role < 5.5) return mix(cD, cE, 0.5);        // 5: silk / grid / frame
+  return mix(mix(cA, cB, h), vec3(1.0), 0.55);    // 6: pale tint (drawing outlines, plain code)
 }
 
 // Calm, beat-locked, strictly capped pulse response (no washed-out strobing)
@@ -173,6 +185,7 @@ layout(location = 2) in vec3 aP1;
 layout(location = 3) in vec2 aSize;    // x = world width, y = base brightness
 layout(location = 4) in vec2 aMeta;    // x = color role (0..5), y = net/element seed (0..1)
 layout(location = 5) in vec3 aExplode; // per-part explode offset (model units); generic (0,0,0) when unbound
+layout(location = 7) in vec2 aDraw;    // pen range [start, end] of this segment (used only when uPen is on)
 layout(location = 6) in vec3 aPart;    // per-part radial data: x = min radius about the model z axis,
                                        // y = wall (0 rigid part, 1 spans the axis), z = fallback angle
 
@@ -245,6 +258,12 @@ void main() {
   vec3 ex = aExplode * uExplode;
   vec3 p0 = aP0 + ex;
   vec3 p1 = aP1 + ex;
+  float tip = 0.0;
+  if (uPen.y > 0.0) {
+    if (uPen.x <= aDraw.x) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vAlpha = 0.0; return; }
+    p1 = mix(p0, p1, clamp((uPen.x - aDraw.x) / max(1e-7, aDraw.y - aDraw.x), 0.0, 1.0));
+    tip = penGlow(aDraw.y);
+  }
   float corridor = 1.0;
   if (uPartR > 0.0) {
     float prox = partProx();
@@ -306,7 +325,8 @@ void main() {
   float haloPx = corePx * (1.1 + uGlow * 0.55) + 0.65;
 
   // Slightly extend endpoints by 0.4px for clean joins
-  vec2 endExt = dir * (aCorner.x * 2.0 - 1.0) * min(corePx * 0.35, 1.0);
+  // (not for plotted strokes: overlapping ends would bead along finely tessellated curves)
+  vec2 endExt = uPen.y > 0.0 ? vec2(0.0) : dir * (aCorner.x * 2.0 - 1.0) * min(corePx * 0.35, 1.0);
   vec2 screenPos = mix(s0, s1, aCorner.x) + perp * (aCorner.y * haloPx) + endExt;
 
   vec4 clip = mix(c0, c1, aCorner.x);
@@ -322,7 +342,7 @@ void main() {
   vec3 baseCol = roleColor(aMeta.x, hueP, uC0, uC1, uC2, uC3, uC4, uC5);
   float accent = beatAccent(aMeta.y, wz, uBeatPhase, uBeatTotal, uBeatN, uDrive, uKick, uBeatWave);
 
-  vColor = baseCol * (0.78 + accent * 0.85) * bandGain(aMeta.x);
+  vColor = mix(baseCol, vec3(1.0), tip * 0.45) * (0.78 + accent * 0.85 + tip * 1.1) * bandGain(aMeta.x);
   vCross = aCorner.y * (haloPx / max(0.5, corePx));
   vAlong = aCorner.x;
   vGlowMix = uGlow;
@@ -357,7 +377,8 @@ precision highp float;
 layout(location = 0) in vec2 aUnit;    // [-1, 1] x [-1, 1]
 layout(location = 1) in vec3 iPos;     // center x, y, z
 layout(location = 2) in vec3 iSizeAng; // hx, hy, angleRad
-layout(location = 3) in vec4 iMeta;    // x=shape (0=rect,1=circle,2=ring,3=softCell), y=role, z=seed, w=alpha
+layout(location = 3) in vec4 iMeta;    // x=shape (0=rect,1=circle,2=ring,3=softCell,4=sparkline,5=occluder), y=role, z=seed, w=alpha
+layout(location = 4) in float iDraw;   // pen position that reveals this quad (used only when uPen is on)
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -390,7 +411,7 @@ void main() {
   float c = cos(iSizeAng.z), s = sin(iSizeAng.z);
   vec2 loc = aUnit * iSizeAng.xy * 1.15;
   vec2 rot = vec2(loc.x * c - loc.y * s, loc.x * s + loc.y * c);
-  vec4 wp = uModel * vec4(iPos.xy + rot, iPos.z, 1.0);
+  vec4 wp = uModel * vec4(iPos.xy + rot + vec2(0.0, uScroll.x), iPos.z, 1.0);
   vec3 vp = (uView * wp).xyz;
   float depth = -vp.z;
   if (depth < 0.05) {
@@ -412,7 +433,9 @@ void main() {
   vUV = aUnit * 1.15;
   vShape = iMeta.x;
   vColor = baseCol * (0.78 + accent * 0.9) * bandGain(iMeta.y);
-  vAlpha = iMeta.w * fog * nearFade * uAlphaMul;
+  // Occluders dim what is behind a sheet: they ignore the fog but still dissolve at the lens.
+  if (iMeta.x > 4.5) fog = 1.0;
+  vAlpha = iMeta.w * fog * nearFade * uAlphaMul * penShow(iDraw) * scrollFade(iPos.y + uScroll.x);
   vGlow = uGlow;
 }
 `
@@ -460,6 +483,9 @@ void main() {
     // Soft translucent spreadsheet cell / header highlight
     vec2 e = smoothstep(1.0, 0.86, abs(vUV));
     a = e.x * e.y;
+  } else if (vShape > 4.5) {
+    vec2 e = step(abs(vUV), vec2(1.0));
+    a = e.x * e.y;
   } else {
     // Live sparkline: a scrolling trend line, brighter toward the newest (right) end
     float x = vUV.x;
@@ -486,6 +512,7 @@ layout(location = 0) in vec2 aUnit;     // [0, 1] x [0, 1]
 layout(location = 1) in vec4 iRect;     // x, y, w, h in sheet space
 layout(location = 2) in vec4 iGlyph;    // u0, v0, du, dv in SDF atlas
 layout(location = 3) in vec4 iMeta;     // x=role, y=rowSeed, z=colSeed, w=alpha
+layout(location = 4) in float iDraw;    // pen position that reveals this glyph (used only when uPen is on)
 
 uniform mat4 uModel;
 uniform mat4 uView;
@@ -512,11 +539,13 @@ out float vGlow;
 ${LINE_HELPERS}
 
 void main() {
-  vec2 pos = iRect.xy + aUnit * iRect.zw;
+  vec2 pos = iRect.xy + aUnit * iRect.zw + vec2(0.0, uScroll.x);
+  float show = penShow(iDraw) * scrollFade(iRect.y + iRect.w * 0.5 + uScroll.x);
+  float tip = penGlow(iDraw);
   vec4 wp = uModel * vec4(pos, 0.0, 1.0);
   vec3 vp = (uView * wp).xyz;
   float depth = -vp.z;
-  if (depth < 0.05) {
+  if (depth < 0.05 || show < 0.003) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vAlpha = 0.0;
     return;
@@ -540,8 +569,8 @@ void main() {
   float boost = min(uPulseCap, beatPulse + wave);
 
   vTex = iGlyph.xy + vec2(aUnit.x, 1.0 - aUnit.y) * iGlyph.zw;
-  vColor = baseCol * (0.88 + boost * 0.92) * bandGain(iMeta.x);
-  vAlpha = iMeta.w * fog * nearFade;
+  vColor = mix(baseCol, vec3(1.0), tip * 0.4) * (0.88 + boost * 0.92 + tip * 0.8) * bandGain(iMeta.x);
+  vAlpha = iMeta.w * fog * nearFade * uAlphaMul * show;
   vGlow = uGlow;
 }
 `
@@ -807,6 +836,8 @@ export class Fly3DContext {
     if (u.uExplode) gl.uniform1f(u.uExplode, 0)
     if (u.uPartR) gl.uniform1f(u.uPartR, 0)   // radial parting off unless a world enables it
     if (u.uAlphaMul) gl.uniform1f(u.uAlphaMul, 1)
+    if (u.uPen) gl.uniform2f(u.uPen, 0, 0)         // progressive drawing off
+    if (u.uScroll) gl.uniform4f(u.uScroll, 0, 0, 0, 0) // scroll window off
     if (u.uBands) { const b = frame.bands || ONE3; gl.uniform3f(u.uBands, b[0], b[1], b[2]) }
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
@@ -818,7 +849,7 @@ export class Fly3DContext {
   }
 
   /** Create a VAO for a static buffer of instanced 3D line segments (stride = 10 floats) */
-  createLineVAO(floatData, explodeData = null, partData = null) {
+  createLineVAO(floatData, explodeData = null, partData = null, drawData = null) {
     const gl = this.gl
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -861,13 +892,25 @@ export class Fly3DContext {
     } else {
       gl.disableVertexAttribArray(6)
     }
+    const drawVbo = this.drawAttrib(7, 2, drawData)
 
     gl.bindVertexArray(null)
-    return {vao, vbo, exVbo, partVbo, count: (floatData.length / 10) | 0}
+    return {vao, vbo, exVbo, partVbo, drawVbo, count: (floatData.length / 10) | 0}
+  }
+
+  /** Optional per-instance pen positions (see uPen) on the bound VAO */
+  drawAttrib(loc, size, data) {
+    if (!data) return null
+    const gl = this.gl
+    const vbo = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo)
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(loc, 1)
+    return vbo
   }
 
   /** Create a VAO for instanced 3D oriented quads (stride = 10 floats) */
-  createQuadVAO(floatData) {
+  createQuadVAO(floatData, drawData = null) {
     const gl = this.gl
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -887,13 +930,14 @@ export class Fly3DContext {
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 12); gl.vertexAttribDivisor(2, 1)
     // iMeta (loc 3): 4 floats @ 24
     gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 24); gl.vertexAttribDivisor(3, 1)
+    const drawVbo = this.drawAttrib(4, 1, drawData)
 
     gl.bindVertexArray(null)
-    return {vao, vbo, count: (floatData.length / 10) | 0}
+    return {vao, vbo, drawVbo, count: (floatData.length / 10) | 0}
   }
 
   /** Create a VAO for instanced 3D SDF glyphs (stride = 12 floats) */
-  createGlyphVAO(floatData) {
+  createGlyphVAO(floatData, drawData = null) {
     const gl = this.gl
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -910,9 +954,10 @@ export class Fly3DContext {
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(1, 1)
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16); gl.vertexAttribDivisor(2, 1)
     gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32); gl.vertexAttribDivisor(3, 1)
+    const drawVbo = this.drawAttrib(4, 1, drawData)
 
     gl.bindVertexArray(null)
-    return {vao, vbo, count: (floatData.length / 12) | 0}
+    return {vao, vbo, drawVbo, count: (floatData.length / 12) | 0}
   }
 
   destroyVAO(obj) {

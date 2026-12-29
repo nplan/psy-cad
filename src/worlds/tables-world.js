@@ -6,124 +6,7 @@
 //  totals row sums the live columns as they roll, and TREND holds live sparklines.
 // =====================================================================================
 import {mat4Plane, wrapPhase} from '../fly3d.js'
-
-const FIRST_CHAR = 32
-const LAST_CHAR = 126
-const CHAR_COUNT = LAST_CHAR - FIRST_CHAR + 1 // 95 printable ASCII glyphs
-const ATLAS_COLS = 16
-const ATLAS_ROWS = 6
-const CELL_PX = 64
-const ATLAS_W = ATLAS_COLS * CELL_PX // 1024
-const ATLAS_H = ATLAS_ROWS * CELL_PX // 384
-
-// Exact linear-time 1D Felzenszwalb-Huttenlocher squared distance transform
-function edt1d(f, n, v, z, out) {
-  let k = 0
-  v[0] = 0
-  z[0] = -1e20
-  z[1] = 1e20
-  for (let q = 1; q < n; q++) {
-    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k])
-    while (s <= z[k]) {
-      k--
-      s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k])
-    }
-    k++
-    v[k] = q
-    z[k] = s
-    z[k + 1] = 1e20
-  }
-  k = 0
-  for (let q = 0; q < n; q++) {
-    while (z[k + 1] < q) k++
-    const d = q - v[k]
-    out[q] = d * d + f[v[k]]
-  }
-}
-
-function edt2d(grid, w, h) {
-  const maxDim = Math.max(w, h)
-  const f = new Float32Array(maxDim)
-  const d = new Float32Array(maxDim)
-  const v = new Int32Array(maxDim)
-  const z = new Float32Array(maxDim + 1)
-
-  for (let x = 0; x < w; x++) {
-    for (let y = 0; y < h; y++) f[y] = grid[y * w + x]
-    edt1d(f, h, v, z, d)
-    for (let y = 0; y < h; y++) grid[y * w + x] = d[y]
-  }
-  for (let y = 0; y < h; y++) {
-    const row = y * w
-    for (let x = 0; x < w; x++) f[x] = grid[row + x]
-    edt1d(f, w, v, z, d)
-    for (let x = 0; x < w; x++) grid[row + x] = Math.sqrt(d[x])
-  }
-}
-
-/** Generate a crisp 1024x384 R8 SDF texture atlas for ASCII 32..126 in ~12ms */
-function buildSdfAtlas(gl) {
-  const cv = document.createElement('canvas')
-  cv.width = ATLAS_W
-  cv.height = ATLAS_H
-  const ctx = cv.getContext('2d')
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, ATLAS_W, ATLAS_H)
-  ctx.fillStyle = '#fff'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.font = '600 42px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
-
-  for (let i = 0; i < CHAR_COUNT; i++) {
-    const col = i % ATLAS_COLS
-    const row = (i / ATLAS_COLS) | 0
-    const cx = col * CELL_PX + CELL_PX * 0.5
-    const cy = row * CELL_PX + CELL_PX * 0.52
-    ctx.fillText(String.fromCharCode(FIRST_CHAR + i), cx, cy)
-  }
-
-  const img = ctx.getImageData(0, 0, ATLAS_W, ATLAS_H).data
-  const sdf = new Uint8Array(ATLAS_W * ATLAS_H)
-  const INF = 1e12
-  const spread = 8.0
-  const outer = new Float32Array(CELL_PX * CELL_PX)
-  const inner = new Float32Array(CELL_PX * CELL_PX)
-
-  // Compute EDT per 64x64 glyph cell (keeps cells cleanly isolated and fast!)
-  for (let i = 0; i < CHAR_COUNT; i++) {
-    const col = i % ATLAS_COLS
-    const row = (i / ATLAS_COLS) | 0
-    const x0 = col * CELL_PX, y0 = row * CELL_PX
-    for (let y = 0; y < CELL_PX; y++) {
-      for (let x = 0; x < CELL_PX; x++) {
-        const a = img[((y0 + y) * ATLAS_W + (x0 + x)) * 4] / 255
-        const idx = y * CELL_PX + x
-        outer[idx] = a >= 0.5 ? 0 : INF
-        inner[idx] = a < 0.5 ? 0 : INF
-      }
-    }
-    edt2d(outer, CELL_PX, CELL_PX)
-    edt2d(inner, CELL_PX, CELL_PX)
-    for (let y = 0; y < CELL_PX; y++) {
-      for (let x = 0; x < CELL_PX; x++) {
-        const idx = y * CELL_PX + x
-        const sd = inner[idx] - outer[idx]
-        const norm = Math.max(0, Math.min(1, 0.5 + sd / (2 * spread)))
-        sdf[(y0 + y) * ATLAS_W + (x0 + x)] = Math.round(norm * 255)
-      }
-    }
-  }
-
-  const tex = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, tex)
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, ATLAS_W, ATLAS_H, 0, gl.RED, gl.UNSIGNED_BYTE, sdf)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  return tex
-}
+import {buildSdfAtlas, FIRST_CHAR, LAST_CHAR, ATLAS_COLS, ASCII_ROWS as ATLAS_ROWS} from '../glyph-atlas.js'
 
 // Deterministic PRNG for procedural spreadsheet generation
 function mulberry32(seed) {
@@ -559,7 +442,7 @@ export class TablesFlyWorld {
     if (this.ready) return
     const gl = this.fly.gl
     onStatus && onStatus('GENERATING SDF GLYPH ATLAS')
-    this.atlasTex = buildSdfAtlas(gl)
+    this.atlasTex = buildSdfAtlas(gl).tex
     onStatus && onStatus('BUILDING SPREADSHEET SHEETS')
     let totalGlyphs = 0, totalLines = 0, totalDigits = 0
     for (let i = 0; i < POOL_SIZE; i++) {
@@ -575,7 +458,7 @@ export class TablesFlyWorld {
       avgGlyphsPerSheet: Math.round(totalGlyphs / POOL_SIZE),
       avgDigitSlotsPerSheet: Math.round(totalDigits / POOL_SIZE),
       avgLinesPerSheet: Math.round(totalLines / POOL_SIZE),
-      atlasSize: `${ATLAS_W}x${ATLAS_H}`,
+      atlasSize: `${ATLAS_COLS * 64}x${ATLAS_ROWS * 64}`,
     }
     // Live values: one RGBA32F texel per value, one texture row per pooled sheet.
     this.vals = new Float32Array(VALS_W * POOL_SIZE * 4)

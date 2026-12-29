@@ -177,6 +177,31 @@ function rebuildTopology(d) {
   return {chains, comp}
 }
 
+/**
+ * Whole parts for the Drawing world: every baked part instance with its ordered edge
+ * polylines, centred like parseMech(). MCH4 only (it carries real part ids and edge starts).
+ * Returns {parts: Map(id -> {id, edges: [{role, pts: [[x, y, z], ...]}]}), span: [x, y, z]}.
+ */
+export function extractParts(buffer) {
+  const d = decode(buffer)
+  if (d.tag !== 'MCH4') throw new Error('Part extraction needs an MCH4 file')
+  const {n, bounds, q, role, part, chainStart} = d
+  const span = [0, 1, 2].map(a => Math.max(1e-6, bounds[a + 3] - bounds[a]))
+  const at = (i, o) => [0, 1, 2].map(a => (q[i * 6 + o + a] / 65535 - 0.5) * span[a])
+  const parts = new Map()
+  let edge = null
+  for (let i = 0; i < n; i++) {
+    if (chainStart[i] || !edge) {
+      let p = parts.get(part[i])
+      if (!p) { p = {id: part[i], edges: []}; parts.set(part[i], p) }
+      edge = {role: role[i], pts: [at(i, 0)]}
+      p.edges.push(edge)
+    }
+    edge.pts.push(at(i, 3))
+  }
+  return {parts, span}
+}
+
 /** Chains from MCH4 flags (segments of one edge are consecutive). */
 function chainsFromFlags(d) {
   const chains = []

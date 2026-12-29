@@ -1,0 +1,218 @@
+// =====================================================================================
+//  WORLD: DRAWING — a gallery of engineering drawing sheets of real FENRIR rocket parts.
+//
+//  drafting.js projects the baked B-rep edges (public/data/mech-fenrir.bin) into sheets.
+//  Here every stroke and character gets a place on one pen path per sheet: border and
+//  title block, outlines (nearest stroke first, like a plotter saves travel), hatching,
+//  then dimensions. The pen position follows the flight distance to the sheet, so each
+//  sheet plots itself as it approaches. Music never reaches the pen or the layout.
+// =====================================================================================
+import {fetchPsyz, wrapPhase} from '../fly3d.js'
+import {buildSdfAtlas, pushGlyph, GLYPH_CAP, GLYPH_BASE} from '../glyph-atlas.js'
+import {extractParts} from './mech-parse.js'
+import {buildSheet, SHEETS, SHEET_W, SHEET_H} from './drafting.js'
+import {gallerySlots, galleryFrame, placeOn, occlude, GAP} from './gallery.js'
+
+const HALF_W = 1.25                          // world half width of a sheet
+const K = (HALF_W * 2) / SHEET_W             // sheet mm -> world
+const HALF_H = SHEET_H * K / 2
+const PEN_START = 8.0                        // the pen touches down this far ahead…
+const PEN_END = 2.4                          // …and is done here at Plotter pace = 1
+const PEN_TIP = 0.012                        // share of the sheet that still glows behind the pen
+// Share of the pen path per phase: border, outlines, hatching, dimensions
+const PHASES = [0, 0.15, 0.6, 0.76, 1]
+const PEN_LIFT = 1.2                         // travel cost of a pen lift, in sheet mm
+
+const INK = 1.3                              // line and text brightness
+
+/** Pre-printed 10 mm blueprint grid: a blank sheet is visible before its pen arrives. */
+function paperGrid() {
+  const out = [], x0 = 10, x1 = SHEET_W - 10, y0 = 10, y1 = SHEET_H - 10
+  const add = (a, b, c, d, major) => out.push(a * K - HALF_W, b * K - HALF_H, -0.002, c * K - HALF_W, d * K - HALF_H, -0.002, 0.2 * K, major ? 0.3 : 0.15, 1, 0.5)
+  for (let i = 0, x = x0; x <= x1 + 0.1; x += 10, i++) add(x, y0, x, y1, i % 5 === 0)
+  for (let i = 0, y = y0; y <= y1 + 0.1; y += 10, i++) add(x0, y, x1, y, i % 5 === 0)
+  return new Float32Array(out)
+}
+
+const strokeLen = p => { let L = 0; for (let i = 2; i < p.length; i += 2) L += Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]); return L }
+
+/** Nearest-neighbour stroke order. Strokes may be drawn from either end. */
+function plotOrder(strokes) {
+  const left = strokes.slice(), out = []
+  let x = 0, y = SHEET_H
+  while (left.length) {
+    let bi = 0, bd = Infinity, rev = false
+    for (let i = 0; i < left.length; i++) {
+      const p = left[i].pts, n = p.length
+      const a = (p[0] - x) ** 2 + (p[1] - y) ** 2, b = (p[n - 2] - x) ** 2 + (p[n - 1] - y) ** 2
+      if (a < bd) { bd = a; bi = i; rev = false }
+      if (b < bd) { bd = b; bi = i; rev = true }
+      if (bd < 1e-6) break
+    }
+    let s = left[bi]
+    left[bi] = left[left.length - 1]; left.pop()
+    if (rev) {
+      const q = []
+      for (let i = s.pts.length - 2; i >= 0; i -= 2) q.push(s.pts[i], s.pts[i + 1])
+      s = {...s, pts: q}
+    }
+    x = s.pts[s.pts.length - 2]; y = s.pts[s.pts.length - 1]
+    out.push(s)
+  }
+  return out
+}
+
+function compileSheet(fly, atlas, sheet, seed) {
+  const lines = [], draw = [], glyphs = [], gDraw = []
+  const X = x => x * K - HALF_W, Y = y => y * K - HALF_H
+  for (let ph = 0; ph < 4; ph++) {
+    // Texts keep their place between the strokes they were drafted with.
+    const own = sheet.strokes.map((s, i) => ({...s, i})).filter(s => s.phase === ph)
+    const items = ph === 1 ? plotOrder(own) : own
+    for (const t of sheet.texts.filter(t => t.phase === ph)) {
+      const at = ph === 1 ? items.length : items.findIndex(s => s.i >= t.at)
+      items.splice(at < 0 ? items.length : at, 0, {...t, i: t.at})
+    }
+    const cost = it => (it.pts ? strokeLen(it.pts) + PEN_LIFT : it.str.length * it.cap * 1.6)
+    const total = items.reduce((a, it) => a + cost(it), 0) || 1
+    const p0 = PHASES[ph], span = PHASES[ph + 1] - p0
+    let acc = 0
+    for (const it of items) {
+      const c = cost(it)
+      if (it.pts) {
+        const p = it.pts
+        let L = acc + PEN_LIFT
+        for (let i = 2; i < p.length; i += 2) {
+          const d = Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])
+          lines.push(X(p[i - 2]), Y(p[i - 1]), 0, X(p[i]), Y(p[i + 1]), 0, it.w * K, it.a, it.role, (seed * 0.37 + p[0] * 0.011) % 1)
+          draw.push(p0 + span * L / total, p0 + span * (L + d) / total)
+          L += d
+        }
+      } else {
+        const h = it.cap / GLYPH_CAP, adv = it.cap * 0.9, w = it.str.length * adv
+        let x = it.x - (it.align === 1 ? w : it.align === 2 ? w / 2 : 0)
+        ;[...it.str].forEach((ch, i) => {
+          if (pushGlyph(glyphs, atlas, ch, X(x + adv / 2 - h / 2), Y(it.y - GLYPH_BASE * h), h * K, it.role, 0.5, (it.x * 0.003) % 1, it.a)) {
+            gDraw.push(p0 + span * (acc + c * i / it.str.length) / total)
+          }
+          x += adv
+        })
+      }
+      acc += c
+    }
+  }
+  return {
+    lines: fly.createLineVAO(new Float32Array(lines), null, null, new Float32Array(draw)),
+    glyphs: fly.createGlyphVAO(new Float32Array(glyphs), new Float32Array(gDraw)),
+    seg: Float32Array.from({length: draw.length * 2}, (_, i) => lines[(i >> 2) * 10 + [0, 1, 3, 4][i & 3]]),
+    draw: Float32Array.from(draw),
+    title: sheet.title, dwg: sheet.dwg, info: sheet.info,
+  }
+}
+
+/** Pen tip on a sheet at pen position p (binary search over the stroke starts). */
+function penTip(sh, p) {
+  let lo = 0, hi = sh.draw.length / 2 - 1
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (sh.draw[m * 2] <= p) lo = m; else hi = m - 1 }
+  const a = sh.draw[lo * 2], b = sh.draw[lo * 2 + 1]
+  const t = Math.max(0, Math.min(1, (p - a) / Math.max(1e-9, b - a)))
+  const s = sh.seg, i = lo * 4
+  return [s[i] + (s[i + 2] - s[i]) * t, s[i + 1] + (s[i + 3] - s[i + 1]) * t]
+}
+
+export class DrawingFlyWorld {
+  constructor(fly) {
+    this.fly = fly
+    this.ready = false
+    this.sheets = []
+    this.stats = {}
+    this.last = null   // last frame's layout, for tests (__viz.world().last)
+    this.meta = {
+      id: 'mech-drawing',
+      name: 'FENRIR Drawings',
+      credit: 'Drawings projected from the REXUS FENRIR experiment module V31, Project FENRIR (CERN-OHL-P-2.0)',
+    }
+  }
+
+  async load(onStatus) {
+    if (this.ready) return
+    onStatus && onStatus('LOADING FENRIR PARTS')
+    const source = extractParts(await fetchPsyz('data/mech-fenrir.bin'))
+    this.atlas = this.atlas || buildSdfAtlas(this.fly.gl, 'Ø±°')
+    const sheets = []
+    for (let i = 0; i < SHEETS.length; i++) {
+      onStatus && onStatus(`DRAFTING SHEET ${i + 1} OF ${SHEETS.length}`)
+      await new Promise(r => setTimeout(r, 0))   // keep the page responsive
+      sheets.push(compileSheet(this.fly, this.atlas, buildSheet(source, SHEETS[i], i + 1, SHEETS.length), i + 1))
+    }
+    this.sheets = sheets
+    this.grid = this.fly.createLineVAO(paperGrid())
+    this.backing = this.fly.createQuadVAO(new Float32Array([0, 0, -0.004, HALF_W, HALF_H, 0, 5, 5, 0, 0.985]))
+    this.head = this.fly.createQuadVAO(new Float32Array([0, 0, 0.002, 1, 1, 0, 1, 6, 0, 0.9]))
+    this.stats = {
+      sheets: sheets.length,
+      parts: source.parts.size,
+      segments: sheets.reduce((a, s) => a + s.lines.count, 0),
+      glyphs: sheets.reduce((a, s) => a + s.glyphs.count, 0),
+      source: this.meta.credit,
+    }
+    this.ready = true
+  }
+
+  render(ctx) {
+    if (!this.ready) return
+    const {fly} = this, {gl} = fly
+    const {cfg, flyZ, frame} = ctx
+    const pace = Math.max(0.1, cfg.drawPace ?? 1)
+    const f = galleryFrame(frame)
+    const slots = gallerySlots(flyZ, f.fogEnd, GAP * (cfg.drawSpacing ?? 1), HALF_W)
+    const {progLine, progQuad, progGlyph} = fly
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
+    // Common uniforms once per program, then only per-sheet values.
+    for (const p of [progQuad, progLine, progGlyph]) fly.bindCommon(p, f)
+    gl.uniform1i(progGlyph.u.uAtlas, 0)
+    const drawn = []
+    for (const s of slots) {
+      const sh = this.sheets[((s.k % this.sheets.length) + this.sheets.length) % this.sheets.length]
+      const pen = Math.max(0, Math.min(1, (PEN_START - s.dist) / (PEN_START - PEN_END) * pace))
+      const hue = wrapPhase(frame.hue + s.k * 0.45)
+      gl.useProgram(progQuad.p)
+      occlude(gl, progQuad, this.backing, s.model)
+      drawn.push({k: s.k, dist: +s.dist.toFixed(3), side: s.side, pen: +pen.toFixed(4), dwg: sh.dwg})
+      gl.useProgram(progLine.p)
+      gl.uniformMatrix4fv(progLine.u.uModel, false, s.model)
+      gl.uniform1f(progLine.u.uHue, hue)
+      gl.uniform1f(progLine.u.uAlphaMul, 1)
+      gl.uniform2f(progLine.u.uPen, 0, 0)
+      gl.bindVertexArray(this.grid.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.grid.count)
+      if (pen <= 0) continue
+      // Past the end the glow fades out with the pen instead of freezing on the last stroke.
+      const penU = pen < 1 ? pen : 1 + PEN_TIP * 6
+      if (pen < 1) {
+        gl.useProgram(progQuad.p)
+        const [x, y] = penTip(sh, pen)
+        gl.uniform1f(progQuad.u.uHue, hue)
+        for (const [r, a] of [[0.011, 1], [0.03, 0.22]]) {
+          gl.uniform1f(progQuad.u.uAlphaMul, a)
+          gl.uniformMatrix4fv(progQuad.u.uModel, false, placeOn(s.model, x, y, 0, r, r))
+          gl.bindVertexArray(this.head.vao)
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
+        }
+        gl.uniform1f(progQuad.u.uAlphaMul, 1)
+      }
+      for (const [prog, vao] of [[progLine, sh.lines], [progGlyph, sh.glyphs]]) {
+        gl.useProgram(prog.p)
+        gl.uniformMatrix4fv(prog.u.uModel, false, s.model)
+        gl.uniform1f(prog.u.uHue, hue)
+        gl.uniform1f(prog.u.uAlphaMul, INK)
+        gl.uniform2f(prog.u.uPen, penU, PEN_TIP)
+        gl.bindVertexArray(vao.vao)
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    this.last = {drawn}
+  }
+}

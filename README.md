@@ -1,6 +1,6 @@
 # Psy-CAD
 
-A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a constant speed through a stacked CERN PCB, the inside of a wireframe sounding-rocket module, or dense numeric spreadsheets.
+A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a constant speed through a stacked CERN PCB, the inside of a wireframe sounding-rocket module, dense numeric spreadsheets, a gallery of engineering drawings, or a gallery of code editors.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev). The v3 preview for this branch is [cursor-psy-cad-v3-96a7.psy-cad.pages.dev](https://cursor-psy-cad-v3-96a7.psy-cad.pages.dev).
 
@@ -19,6 +19,11 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
    - Knobs: module spacing, corridor width, edge density, explode (parting strength; 0.55 exactly clears the corridor), roll.
    - `?world=mech-fenrir` (or `mech`, `fenrir`, `rocket`) opens it directly.
 3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A progress strip shows the recalc.
+4. **Drawing** — a gallery of 12 engineering drawing sheets that a pen plotter draws as you approach: border and title block, outlines, hatching, then dimensions.
+   - The views, sections and sizes come from the real FENRIR edges in `mech-fenrir.bin` (`src/worlds/drafting.js`). Millimetres assume the 356 mm REXUS fuselage diameter. The assembly section leaves out the shell, and a part without a clean cut gets no section. Part titles are descriptive names. Tolerances and GD&T values are illustrative, so do not manufacture from these sheets.
+   - Knobs: sheet spacing, plotter pace. `?world=mech-drawing` (or `drawing`, `blueprint`, `cad-drawing`).
+5. **Code** — a gallery of editor panes that type and scroll by themselves: Psy-CAD's own JS and GLSL, plus C firmware for a rocket flight computer, a git diff, and build and test output written for this world (`src/worlds/code-content.js`).
+   - Knobs: pane spacing, typing speed. `?world=code` (or `editor`, `ide`).
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
 
@@ -36,8 +41,8 @@ To test the feature maths without a browser, run `node tools/test-features.mjs`.
 
 ## Controls
 
-- Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Tables), Theme, Fullscreen.
-- Keyboard: `F` fullscreen · `H` hide UI · `P` dev panel · `M` mic · `T` tab audio · `I` sound off · `1` `2` `3` select a world · `N` / `B` next model · `Esc` closes the panel.
+- Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Tables, Drawing, Code), Theme, Fullscreen.
+- Keyboard: `F` fullscreen · `H` hide UI · `P` dev panel · `M` mic · `T` tab audio · `I` sound off · `1` to `5` select a world · `N` / `B` next model · `Esc` closes the panel.
 
 ## Dev panel
 
@@ -45,7 +50,7 @@ Press `P` or open `?dev=1`.
 
 The top of the panel shows the source, BPM, frame rate, and a live mood readout: key, valence and arousal, the arc hue, the six current colours, and the loudness and band meters.
 
-- **Vis type**: PCB (with layer toggles), Mechanical, and Tables. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
+- **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
   - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
   - *Mood*: mood colours (how far music moves the palette), mood range (84° = the indigo-to-pink arc, up to the full 360° wheel), mood speed, idle drift, colour phase.
@@ -53,7 +58,7 @@ The top of the panel shows the source, BPM, frame rate, and a live mood readout:
   - *Flight*: speed, field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
 
-Saved settings and presets are migrated when they load (config v8):
+Saved settings and presets are migrated when they load (config v9):
 
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
 - A changed *Intensity* is folded into exposure.

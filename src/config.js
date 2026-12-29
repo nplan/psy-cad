@@ -32,6 +32,8 @@ export const CAD_TYPES = [
   {id: 'pcb3d',  name: 'PCB',         icon: 'pcb3d',  world3d: true},
   {id: 'mech',   name: 'Mechanical',  icon: 'mech',   world3d: true},
   {id: 'tables', name: 'Tables',      icon: 'tables', world3d: true},
+  {id: 'drawing', name: 'Drawing',    icon: 'drawing', world3d: true},
+  {id: 'code',   name: 'Code',        icon: 'code',   world3d: true},
 ]
 
 export const is3DType = typeId => {
@@ -87,6 +89,27 @@ export const KNOB_GROUPS = [
       {key: 'tableSpacing', label: 'Sheet spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
       {key: 'tableDensity', label: 'Grid density',  min: 0.4,  max: 1.0, step: 0.05, def: 1.00},
       {key: 'tableRecalc',  label: 'Recalc speed',  min: 0.0,  max: 2.0, step: 0.05, def: 0.85},
+    ],
+  },
+  {
+    id: 'vis-drawing',
+    section: 'vis',
+    title: 'Drawing',
+    world: 'drawing',
+    knobs: [
+      {key: 'drawSpacing', label: 'Sheet spacing', min: 0.6, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'drawPace',    label: 'Plotter pace',  min: 0.5, max: 3.0, step: 0.05, def: 1.00,
+        hint: 'How early each sheet is finished as it approaches'},
+    ],
+  },
+  {
+    id: 'vis-code',
+    section: 'vis',
+    title: 'Code',
+    world: 'code',
+    knobs: [
+      {key: 'codeSpacing', label: 'Pane spacing',  min: 0.6, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'codeSpeed',   label: 'Typing speed',  min: 0.0, max: 3.0, step: 0.05, def: 1.00},
     ],
   },
   {
@@ -161,15 +184,22 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 //               removed, mood range knob, livelier mood (Mood colours default 1.0).
 // v8 (Round 2): the Mechanical world is the FENRIR rocket interior fly-through; the
 //               mech knobs now mean module spacing, corridor width, parting and roll.
-export const CONFIG_VERSION = 8
+// v9 (Round 3): Drawing and Code worlds with their own knobs. Nothing to migrate.
+export const CONFIG_VERSION = 9
 
 /** Retired mechanical sample ids (and URL shorthands) that now open the FENRIR world. */
 export const MECH_SAMPLE = 'mech-fenrir'
 const MECH_ALIASES = new Set(['mech', 'mechanical', 'voron', 'neoracer', 'neo', 'fenrir', 'rocket',
   'mech-voron', 'mech-neoracer', 'mech-fenrir'])
+export const DRAWING_SAMPLE = 'mech-drawing'
+export const CODE_SAMPLE = 'code'
+const DRAWING_ALIASES = new Set(['mech-drawing', 'drawing', 'blueprint', 'cad-drawing'])
+const CODE_ALIASES = new Set(['code', 'editor', 'ide'])
 export function canonicalSampleId(id) {
   if (typeof id !== 'string') return id
   const s = id.trim().toLowerCase()
+  if (DRAWING_ALIASES.has(s)) return DRAWING_SAMPLE
+  if (CODE_ALIASES.has(s)) return CODE_SAMPLE
   if (MECH_ALIASES.has(s) || s.startsWith('cern')) return MECH_SAMPLE
   return id.trim()
 }
@@ -348,10 +378,12 @@ export function loadConfig() {
   if (Q.has('palette') && PALETTES[Q.get('palette')]) cfg.palette = Q.get('palette')
   if (Q.has('theme') && PALETTES[Q.get('theme')]) cfg.palette = Q.get('theme')
   if (Q.has('world')) {
-    const w = Q.get('world').toLowerCase()
+    const w = Q.get('world').trim().toLowerCase()
     if (w === 'pcb' || w === 'wren' || w === 'wren-v' || w === 'pcb3d') { cfg.cadType = 'pcb3d'; cfg.sampleId = 'wren-v' }
     else if (canonicalSampleId(w) === MECH_SAMPLE) { cfg.cadType = 'mech'; cfg.sampleId = MECH_SAMPLE }
     else if (w === 'tables' || w === 'sheet' || w === 'tables-sdf') { cfg.cadType = 'tables'; cfg.sampleId = 'tables-sdf' }
+    else if (canonicalSampleId(w) === DRAWING_SAMPLE) { cfg.cadType = 'drawing'; cfg.sampleId = DRAWING_SAMPLE }
+    else if (canonicalSampleId(w) === CODE_SAMPLE) { cfg.cadType = 'code'; cfg.sampleId = CODE_SAMPLE }
   }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
   if (Q.has('sample')) cfg.sampleId = canonicalSampleId(Q.get('sample'))
