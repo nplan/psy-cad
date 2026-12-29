@@ -39,6 +39,10 @@ const hashU32 = x => {
   return (x ^ (x >>> 16)) >>> 0
 }
 const partSeed = id => (hashU32(id + 0x9e37) % 10007) / 10007
+const smooth01 = (a, b, x) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
 
 function readHeader(buffer) {
   const u8 = new Uint8Array(buffer)
@@ -314,12 +318,34 @@ export function parseMech(buffer, {budget = 48000} = {}) {
     if (used >= budget) break
   }
 
-  // ---- Pack: 10 floats per segment for the line VAO + 3 floats explode vector ----
+  // ---- Radial extent of every part about the model z axis (all source segments) ----
+  // Used by the interior fly-through: how far a part reaches toward the axis decides
+  // whether (and how far) it has to part to clear the camera's corridor.
+  const axisDist = s => {
+    const ax = P[s * 6], ay = P[s * 6 + 1], dx = P[s * 6 + 3] - ax, dy = P[s * 6 + 4] - ay
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / Math.max(1e-12, dx * dx + dy * dy)))
+    return Math.hypot(ax + dx * t, ay + dy * t)
+  }
+  const rMinPart = new Float32Array(nParts).fill(Infinity)
+  const rMaxPart = new Float32Array(nParts)
+  let radiusXY = 0
+  for (let i = 0; i < n; i++) {
+    const p = pid[i]
+    const r0 = Math.hypot(P[i * 6], P[i * 6 + 1]), r1 = Math.hypot(P[i * 6 + 3], P[i * 6 + 4])
+    rMinPart[p] = Math.min(rMinPart[p], axisDist(i))
+    rMaxPart[p] = Math.max(rMaxPart[p], r0, r1)
+    radiusXY = Math.max(radiusXY, r0, r1)
+  }
+
+  // ---- Pack: 10 floats per segment for the line VAO + 3 floats explode vector
+  //      + 3 floats radial part data (min radius, wall share, fallback angle) ----
   const lines = new Float32Array(used * 10)
   const explode = new Float32Array(used * 3)
+  const partData = new Float32Array(used * 3)
   let w = 0
   const hero = used * 0.2
   let radiusXZ = 0
+  let wallSegs = 0
   for (const it of kept) {
     for (const s of it.ch) {
       const r = role[s]
@@ -332,6 +358,21 @@ export function parseMech(buffer, {budget = 48000} = {}) {
       lines[k + 9] = partSeed(pid[s])
       const p = pid[s] * 4
       explode[w * 3] = pc[p]; explode[w * 3 + 1] = pc[p + 1]; explode[w * 3 + 2] = pc[p + 2]
+      // A part that reaches the axis with its centroid near the axis spans it (bulkhead
+      // plate, central stack): it opens like an iris instead of sliding sideways.
+      const id = pid[s]
+      const rMin = rMinPart[id], rMax = Math.max(1e-6, rMaxPart[id])
+      const cr = Math.hypot(pc[p], pc[p + 1])
+      const reaches = 1 - smooth01(0.04 * radiusXY, 0.12 * radiusXY, rMin)
+      const wall = reaches * (1 - smooth01(0.3, 0.65, cr / rMax))
+      // Depth cue by radius: the shell and rings that frame the tunnel read strongest,
+      // interior parts (which part around the camera) a little softer so the view stays crisp.
+      const shell = smooth01(0.55 * radiusXY, 0.9 * radiusXY, rMin)
+      lines[k + 7] *= 0.72 + 0.5 * shell + (r === 1 ? 0.12 : 0)
+      partData[w * 3] = rMin
+      partData[w * 3 + 1] = wall
+      partData[w * 3 + 2] = partSeed(id) * Math.PI * 2
+      if (wall > 0.5) wallSegs++
       radiusXZ = Math.max(radiusXZ, Math.hypot(P[s * 6], P[s * 6 + 2]), Math.hypot(P[s * 6 + 3], P[s * 6 + 5]))
       w++
     }
@@ -339,11 +380,12 @@ export function parseMech(buffer, {budget = 48000} = {}) {
   const keptParts = new Set()
   for (const it of kept) keptParts.add(pid[it.ch[0]])
   return {
-    lines, explode, n: used,
-    bounds, length: Math.max(0.8, span[2]), height: span[1], radiusXZ,
+    lines, explode, partData, n: used,
+    bounds, length: Math.max(0.8, span[2]), height: span[1], radiusXZ, radiusXY,
     stats: {
       format: d.tag, sourceSegs: n, chains: chains.length, keptChains: kept.length,
       parts: keptParts.size, fusedBlocks: fusedSplit, pseudoParts, smallCircleSegs: smallUsed,
+      wallSegs,
     },
   }
 }

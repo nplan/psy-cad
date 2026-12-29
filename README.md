@@ -1,6 +1,6 @@
 # Psy-CAD
 
-A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a constant speed through a stacked CERN PCB, a wireframe mechanical assembly, or dense numeric spreadsheets.
+A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a constant speed through a stacked CERN PCB, the inside of a wireframe sounding-rocket module, or dense numeric spreadsheets.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev). The v3 preview for this branch is [cursor-psy-cad-v3-96a7.psy-cad.pages.dev](https://cursor-psy-cad-v3-96a7.psy-cad.pages.dev).
 
@@ -11,10 +11,13 @@ Open `index.html` over HTTP so the lazy-loaded `data/*.bin` assets can load. Nee
 The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill, and each world's binary is fetched the first time you select it.
 
 1. **PCB** — CERN WREN-V, a 12-layer KiCad board (CERN-OHL-W-2.0). Tracks, pour outlines, pads, silk, and via columns. Through-via columns run continuously from one board repeat into the next. `public/data/wren-v.bin` is about 412 KB.
-2. **Mechanical** — exact B-rep edges from an open STEP assembly, tessellated offline with OpenCascade (circles, arcs, and lines, not triangle soup). Two models:
-   - Voron 2.4r2 full assembly (GPL-3.0), `public/data/mech-voron.bin`
-   - NeoRacer full vehicle (CERN-OHL-S-2.0), `public/data/mech-neoracer.bin`
-   Copies alternate left and right of the flight lane, so the camera glides past them. Each copy turns slowly on a turntable and cycles between assembled and exploded, part by part. Beat glints light whole parts. The loader rebuilds parts and continuous edges from the baked segments, then keeps the most important whole edges first, so a shorter prefix gives a clean far LOD. Knobs: copy spacing, lane width, edge density, explode, turntable.
+2. **Mechanical (FENRIR Rocket)** — an interior fly-through of the **REXUS FENRIR Sounding Rocket Experiment Module (V31)** by Project FENRIR (REXUS student sounding rocket experiment, Luleå University of Technology), CERN-OHL-P-2.0. Source: [gitlab.com/project-fenrir/fenrir-cad](https://gitlab.com/project-fenrir/fenrir-cad) commit `0c145cea14b428c4f3cb81db2239f0de823e5c34`, `mechanical/REXUS FENRIR Experiment Assembly V31.step`. The exact B-rep edges (circles, arcs, splines and lines, not triangle soup) are baked offline with OpenCascade to `public/data/mech-fenrir.bin` (930 KB, 130,000 segments, 974 part instances).
+   - Copies of the module are stacked nose to tail and centred on the flight axis, so the camera flies straight through the fuselage. The outer rings frame the view as a tunnel, and deeper fog shows the next stages coming.
+   - Interior parts part radially as the camera approaches and close again behind it. Each part knows its own minimum radius about the axis. Parts beside the axis slide outward along their centroid direction by exactly what they lack. Parts that span the axis, such as bulkhead plates and the central stack, open like an iris. The outer shell stays in place. Anything still crossing the corridor right at the lens fades instead of clipping.
+   - Neighbouring modules sit at gently alternating angles and all roll very slowly, driven by time only. Music never moves the geometry or the camera. Beat glints light whole parts.
+   - The shell and rings are drawn a little brighter than the interior, which keeps the tunnel crisp.
+   - Knobs: module spacing, corridor width, edge density, explode (parting strength; 0.55 exactly clears the corridor), roll.
+   - `?world=mech-fenrir` (or `mech`, `fenrir`, `rocket`) opens it directly.
 3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A progress strip shows the recalc.
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
@@ -50,13 +53,14 @@ The top of the panel shows the source, BPM, frame rate, and a live mood readout:
   - *Flight*: speed, field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
 
-Saved settings and presets are migrated when they load (config v7):
+Saved settings and presets are migrated when they load (config v8):
 
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
 - A changed *Intensity* is folded into exposure.
 - The old Neon default becomes Mood.
 - The old *Via tunnels* default (1.0, width only) becomes the new 0.40 brightness default. Other values are scaled by 0.4.
 - The Tables cursor-speed knob is gone, along with the cursor.
+- The retired Voron and NeoRacer models (`mech-voron`, `mech-neoracer`, also in `?world=` and `?sample=`) open the FENRIR world. The old lane width, turntable and explode values reset once, because those knobs now mean corridor width, roll and parting strength.
 - Keys with no new home are dropped.
 
 Presets from v2 JSON still load.
@@ -74,9 +78,9 @@ Regenerate binaries:
 
 ```bash
 node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb public/data/wren-v.bin
-/path/to/python tools/bake-mech.py /path/to/assembly.step public/data/mech-name.bin
+/path/to/python tools/bake-mech.py "/path/to/REXUS FENRIR Experiment Assembly V31.step" public/data/mech-fenrir.bin --axis z
 ```
 
 `tools/package.json` still lists the old `@tracespace/*` and `jsroot` packages from v2. Nothing uses them any more. They stay only so the lockfile and `npm ci` keep working.
 
-`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. The runtime still reads the older `MCH3` files; the shipped `mech-*.bin` are `MCH3`, and the app rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.
+`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. `--axis x|y|z` rotates the assembly so that axis becomes Z, the flight axis. FENRIR uses `--axis z`. The baker also works with OCP 8.0. The shipped `mech-fenrir.bin` is `MCH4`. The runtime still reads older `MCH3` files and rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.

@@ -173,9 +173,17 @@ layout(location = 2) in vec3 aP1;
 layout(location = 3) in vec2 aSize;    // x = world width, y = base brightness
 layout(location = 4) in vec2 aMeta;    // x = color role (0..5), y = net/element seed (0..1)
 layout(location = 5) in vec3 aExplode; // per-part explode offset (model units); generic (0,0,0) when unbound
+layout(location = 6) in vec3 aPart;    // per-part radial data: x = min radius about the model z axis,
+                                       // y = wall (0 rigid part, 1 spans the axis), z = fallback angle
 
 uniform mat4 uModel;
 uniform float uExplode;
+// Radial parting (Mechanical interior fly-through). All in model units; uPartR = 0 is off.
+uniform float uPart;       // parting strength (0 = walls only fade, 1 = corridor fully cleared)
+uniform float uPartZ;      // camera position along the model z axis
+uniform float uPartR;      // corridor radius to clear around the axis
+uniform float uPartShell;  // outer shell radius (iris parts keep their outer rim here)
+uniform vec2 uPartReach;   // (ahead, behind) distances over which parting opens / closes
 uniform mat4 uView;
 uniform mat4 uProj;
 uniform vec2 uRes;
@@ -202,10 +210,57 @@ out float vAlpha;
 
 ${LINE_HELPERS}
 
+// Opening as the camera approaches a part (by its centroid z), closing after it passes.
+float partProx() {
+  float ahead = uPartZ - aExplode.z;
+  return ahead >= 0.0
+    ? 1.0 - smoothstep(uPartReach.x * 0.22, uPartReach.x, ahead)
+    : 1.0 - smoothstep(uPartReach.y * 0.25, uPartReach.y, -ahead);
+}
+
+// Radial shift that moves a part out of the corridor. Parts beside the axis move rigidly
+// along their centroid direction by exactly what they lack; parts that span the axis
+// (bulkhead plates, central stacks) open like an iris: each vertex moves outward by less
+// the further out it already is, so the outer rim stays attached to the shell.
+vec2 partShift(vec3 p, float prox) {
+  float need = max(0.0, uPartR * 1.08 - aPart.x);
+  if (need <= 0.0 || prox <= 0.0) return vec2(0.0);
+  float cr = length(aExplode.xy);
+  vec2 cdir = cr > 1e-4 ? aExplode.xy / cr : vec2(cos(aPart.z), sin(aPart.z));
+  float r = length(p.xy);
+  vec2 vdir = r > 1e-4 ? p.xy / r : cdir;
+  vec2 rigid = cdir * need;
+  vec2 iris = vdir * uPartR * 1.08 * max(0.0, 1.0 - r / max(1e-3, uPartShell));
+  return mix(rigid, iris, aPart.y) * prox * uPart;
+}
+
+// Closest approach of a segment to the model z axis, ignoring z.
+float axisDist(vec2 a, vec2 b) {
+  vec2 d = b - a;
+  float t = clamp(-dot(a, d) / max(1e-8, dot(d, d)), 0.0, 1.0);
+  return length(a + d * t);
+}
+
 void main() {
   vec3 ex = aExplode * uExplode;
-  vec4 wp0 = uModel * vec4(aP0 + ex, 1.0);
-  vec4 wp1 = uModel * vec4(aP1 + ex, 1.0);
+  vec3 p0 = aP0 + ex;
+  vec3 p1 = aP1 + ex;
+  float corridor = 1.0;
+  if (uPartR > 0.0) {
+    float prox = partProx();
+    vec2 s0 = partShift(aP0, prox), s1 = partShift(aP1, prox);
+    p0.xy += s0;
+    p1.xy += s1;
+    // Safety net: anything still crossing the corridor right around the camera fades out
+    // instead of slicing through the lens (long chords, or a low Explode setting).
+    float z0 = min(p0.z, p1.z), z1 = max(p0.z, p1.z);
+    float dz = max(0.0, max(z0 - uPartZ, uPartZ - z1));
+    float nearCam = 1.0 - smoothstep(uPartReach.y * 0.2, uPartReach.y * 0.75, dz);
+    float clear = smoothstep(uPartR * 0.45, uPartR * 0.9, axisDist(p0.xy, p1.xy));
+    corridor = mix(1.0, clear, nearCam);
+  }
+  vec4 wp0 = uModel * vec4(p0, 1.0);
+  vec4 wp1 = uModel * vec4(p1, 1.0);
   vec3 v0 = (uView * wp0).xyz;
   vec3 v1 = (uView * wp1).xyz;
 
@@ -271,7 +326,7 @@ void main() {
   vCross = aCorner.y * (haloPx / max(0.5, corePx));
   vAlong = aCorner.x;
   vGlowMix = uGlow;
-  vAlpha = aSize.y * fog * nearFade * clamp(corePx / 1.15, 0.35, 1.0) * uAlphaMul;
+  vAlpha = aSize.y * fog * nearFade * clamp(corePx / 1.15, 0.35, 1.0) * uAlphaMul * corridor;
 }
 `
 
@@ -673,6 +728,7 @@ export class Fly3DContext {
     this.progGlyph = this.compile(VS_GLYPH3D, FS_GLYPH3D)
     this.progDigit = this.compile(VS_DIGIT3D, FS_DIGIT3D)
     gl.vertexAttrib3f(5, 0, 0, 0) // generic aExplode for VAOs without explode data
+    gl.vertexAttrib3f(6, 0, 0, 0) // generic aPart for VAOs without radial part data
 
     // Unit quad for line segments: x in [0,1], y in [-1,1]
     this.lineQuadVbo = gl.createBuffer()
@@ -749,6 +805,7 @@ export class Fly3DContext {
     if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
     if (u.uZOrigin) gl.uniform1f(u.uZOrigin, frame.zOrigin || 0)
     if (u.uExplode) gl.uniform1f(u.uExplode, 0)
+    if (u.uPartR) gl.uniform1f(u.uPartR, 0)   // radial parting off unless a world enables it
     if (u.uAlphaMul) gl.uniform1f(u.uAlphaMul, 1)
     if (u.uBands) { const b = frame.bands || ONE3; gl.uniform3f(u.uBands, b[0], b[1], b[2]) }
     const c = frame.colors
@@ -761,7 +818,7 @@ export class Fly3DContext {
   }
 
   /** Create a VAO for a static buffer of instanced 3D line segments (stride = 10 floats) */
-  createLineVAO(floatData, explodeData = null) {
+  createLineVAO(floatData, explodeData = null, partData = null) {
     const gl = this.gl
     const vao = gl.createVertexArray()
     gl.bindVertexArray(vao)
@@ -794,9 +851,19 @@ export class Fly3DContext {
     } else {
       gl.disableVertexAttribArray(5)
     }
+    // aPart (loc 6): optional third buffer, 3 floats per instance (radial parting data)
+    let partVbo = null
+    if (partData) {
+      partVbo = gl.createBuffer()
+      gl.bindBuffer(gl.ARRAY_BUFFER, partVbo)
+      gl.bufferData(gl.ARRAY_BUFFER, partData, gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 3, gl.FLOAT, false, 12, 0); gl.vertexAttribDivisor(6, 1)
+    } else {
+      gl.disableVertexAttribArray(6)
+    }
 
     gl.bindVertexArray(null)
-    return {vao, vbo, exVbo, count: (floatData.length / 10) | 0}
+    return {vao, vbo, exVbo, partVbo, count: (floatData.length / 10) | 0}
   }
 
   /** Create a VAO for instanced 3D oriented quads (stride = 10 floats) */

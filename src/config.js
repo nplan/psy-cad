@@ -67,11 +67,15 @@ export const KNOB_GROUPS = [
     title: 'Mechanical',
     world: 'mech',
     knobs: [
-      {key: 'mechSpacing', label: 'Copy spacing',  min: 0.35, max: 2.4, step: 0.05, def: 1.00},
-      {key: 'mechLane',    label: 'Lane width',    min: 0.3,  max: 2.5, step: 0.05, def: 1.00},
-      {key: 'mechDensity', label: 'Edge density',  min: 0.25, max: 1.0, step: 0.05, def: 1.00},
-      {key: 'mechExplode', label: 'Explode',       min: 0.0,  max: 1.6, step: 0.05, def: 0.55},
-      {key: 'mechTurn',    label: 'Turntable',     min: 0.0,  max: 2.0, step: 0.05, def: 0.60},
+      {key: 'mechSpacing', label: 'Module spacing', min: 0.35, max: 2.4, step: 0.05, def: 1.00,
+        hint: 'Gap between consecutive rocket modules along the flight axis'},
+      {key: 'mechLane',    label: 'Corridor width', min: 0.3,  max: 2.5, step: 0.05, def: 1.00,
+        hint: 'How far interior parts part away from the flight corridor'},
+      {key: 'mechDensity', label: 'Edge density',   min: 0.25, max: 1.0, step: 0.05, def: 1.00},
+      {key: 'mechExplode', label: 'Explode',        min: 0.0,  max: 1.6, step: 0.05, def: 0.55,
+        hint: 'Strength of the radial parting and axial spread as modules pass'},
+      {key: 'mechTurn',    label: 'Roll',           min: 0.0,  max: 2.0, step: 0.05, def: 0.60,
+        hint: 'Very slow time-based roll of each module about the flight axis'},
     ],
   },
   {
@@ -155,7 +159,20 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 //               intensity folded into exposure, panel regrouped.
 // v7 (Round 1): via tunnel slider is perceptual brightness (0 = Off), Tables cursor
 //               removed, mood range knob, livelier mood (Mood colours default 1.0).
-export const CONFIG_VERSION = 7
+// v8 (Round 2): the Mechanical world is the FENRIR rocket interior fly-through; the
+//               mech knobs now mean module spacing, corridor width, parting and roll.
+export const CONFIG_VERSION = 8
+
+/** Retired mechanical sample ids (and URL shorthands) that now open the FENRIR world. */
+export const MECH_SAMPLE = 'mech-fenrir'
+const MECH_ALIASES = new Set(['mech', 'mechanical', 'voron', 'neoracer', 'neo', 'fenrir', 'rocket',
+  'mech-voron', 'mech-neoracer', 'mech-fenrir'])
+export function canonicalSampleId(id) {
+  if (typeof id !== 'string') return id
+  const s = id.trim().toLowerCase()
+  if (MECH_ALIASES.has(s) || s.startsWith('cern')) return MECH_SAMPLE
+  return id.trim()
+}
 
 // The tone curve changed in v4, so saved grade values from older configs no longer
 // mean the same thing. Those keys fall back to the new defaults once.
@@ -196,7 +213,7 @@ export const BUILTIN_PRESETS = {
   },
   'Exploded Line': {
     ...structuredClone(DEFAULTS),
-    cadType: 'mech', sampleId: 'mech-voron',
+    cadType: 'mech', sampleId: MECH_SAMPLE,
     mechSpacing: 1.35, mechExplode: 1.05, mechTurn: 0.85, mechLane: 1.2,
     flySpeed: 0.62, flyFov: 68, bloom: 0.64, trails: 0.3,
   },
@@ -229,7 +246,8 @@ function migrateRaw(raw) {
   copy('flyDensity', ['pcbDensity', 'mechDensity', 'tableDensity'])
   copy('flyBeatWave', ['musicGlow'])
   if (typeof src.cadType === 'string' && LEGACY_TYPES[src.cadType]) src.cadType = LEGACY_TYPES[src.cadType]
-  if (typeof src.sampleId === 'string' && src.sampleId.startsWith('cern')) src.sampleId = 'mech-voron'
+  // Voron / NeoRacer (and the older CERN sample) were replaced by the FENRIR rocket.
+  if (typeof src.sampleId === 'string') src.sampleId = canonicalSampleId(src.sampleId)
   const ver = Number(src.version) || 0
   if (ver < 4) {
     for (const k of GRADE_KEYS_V4) delete src[k]
@@ -265,6 +283,13 @@ function migrateRaw(raw) {
     // Mood colours default rose to 1.0 (the old 0.85 default held colours back).
     const ma = num(src.moodAmount)
     if (ma !== undefined && Math.abs(ma - 0.85) < 1e-3) delete src.moodAmount
+  }
+  if (ver < 8) {
+    // Lane width / turntable / explode were tuned for side-lane copies; the interior
+    // fly-through gives them new meanings, so old values fall back to the defaults once.
+    delete src.mechLane
+    delete src.mechTurn
+    delete src.mechExplode
   }
   for (const k of RETIRED_KEYS) delete src[k]
   return src
@@ -324,13 +349,12 @@ export function loadConfig() {
   if (Q.has('theme') && PALETTES[Q.get('theme')]) cfg.palette = Q.get('theme')
   if (Q.has('world')) {
     const w = Q.get('world').toLowerCase()
-    if (w === 'pcb' || w === 'wren' || w === 'pcb3d') { cfg.cadType = 'pcb3d'; cfg.sampleId = 'wren-v' }
-    else if (w === 'mech' || w === 'mechanical' || w === 'voron') { cfg.cadType = 'mech'; cfg.sampleId = 'mech-voron' }
-    else if (w === 'neoracer' || w === 'neo') { cfg.cadType = 'mech'; cfg.sampleId = 'mech-neoracer' }
-    else if (w === 'tables' || w === 'sheet') { cfg.cadType = 'tables'; cfg.sampleId = 'tables-sdf' }
+    if (w === 'pcb' || w === 'wren' || w === 'wren-v' || w === 'pcb3d') { cfg.cadType = 'pcb3d'; cfg.sampleId = 'wren-v' }
+    else if (canonicalSampleId(w) === MECH_SAMPLE) { cfg.cadType = 'mech'; cfg.sampleId = MECH_SAMPLE }
+    else if (w === 'tables' || w === 'sheet' || w === 'tables-sdf') { cfg.cadType = 'tables'; cfg.sampleId = 'tables-sdf' }
   }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
-  if (Q.has('sample')) cfg.sampleId = Q.get('sample')
+  if (Q.has('sample')) cfg.sampleId = canonicalSampleId(Q.get('sample'))
   if (Q.has('layers')) {
     const on = Q.get('layers').split(',')
     for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k)

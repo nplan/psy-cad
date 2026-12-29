@@ -13,7 +13,7 @@ import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
 import {PcbFlyWorld} from './worlds/pcb-world.js'
 import {MechFlyWorld} from './worlds/mech-world.js'
 import {TablesFlyWorld} from './worlds/tables-world.js'
-import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3} from './config.js'
+import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSampleId} from './config.js'
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
@@ -51,13 +51,11 @@ const catalog = []
 
 function registerWorlds(fly) {
   const pcbWorld = new PcbFlyWorld(fly)
-  const voron = new MechFlyWorld(fly, 'voron')
-  const neo = new MechFlyWorld(fly, 'neoracer')
+  const fenrir = new MechFlyWorld(fly, 'fenrir')
   const tablesWorld = new TablesFlyWorld(fly)
   catalog.push(
     {id: 'wren-v', type: 'pcb3d', name: pcbWorld.meta.name, credit: pcbWorld.meta.credit, licence: 'CERN-OHL-W-2.0', is3D: true, world: pcbWorld},
-    {id: 'mech-voron', type: 'mech', name: voron.meta.name, credit: voron.meta.credit, licence: 'GPL-3.0', is3D: true, world: voron},
-    {id: 'mech-neoracer', type: 'mech', name: neo.meta.name, credit: neo.meta.credit, licence: 'CERN-OHL-S-2.0', is3D: true, world: neo},
+    {id: 'mech-fenrir', type: 'mech', name: fenrir.meta.name, credit: fenrir.meta.credit, licence: 'CERN-OHL-P-2.0', is3D: true, world: fenrir},
     {id: 'tables-sdf', type: 'tables', name: tablesWorld.meta.name, credit: tablesWorld.meta.credit, licence: '', is3D: true, world: tablesWorld},
   )
 }
@@ -74,6 +72,7 @@ function samplesForType(typeId) {
 }
 
 function findEntry(id, fallbackType) {
+  id = canonicalSampleId(id)
   if (id) {
     const exact = catalog.find(c => c.id === id)
     if (exact && (!fallbackType || exact.type === fallbackType)) return exact
@@ -121,7 +120,7 @@ async function activateEntry(entry, {fast = false} = {}) {
 }
 
 async function selectCadType(typeId, preferredId, opts) {
-  const targetId = preferredId || lastByType[typeId]
+  const targetId = canonicalSampleId(preferredId || lastByType[typeId])
   let entry = targetId ? catalog.find(c => c.id === targetId && c.type === typeId) : null
   if (!entry) entry = catalog.find(c => c.type === typeId)
   if (!entry) return
@@ -129,6 +128,7 @@ async function selectCadType(typeId, preferredId, opts) {
 }
 
 async function selectSampleById(id, opts) {
+  id = canonicalSampleId(id)
   const entry = catalog.find(c => c.id === id)
   if (entry) await activateEntry(entry, opts)
 }
@@ -333,7 +333,8 @@ function render(a) {
   const view = mat4LookAt([camX, camY, 0], [lookX, lookY, -4.5], up)
   const proj = mat4Perspective(fovRad, sA, 0.05, 120.0)
 
-  const baseFogEnd = isMech ? 7.2 : isTables ? 7.4 : 7.8
+  // The rocket interior is a long tunnel: deeper fog so the next stages show ahead.
+  const baseFogEnd = isMech ? 8.6 : isTables ? 7.4 : 7.8
   const fogEnd = baseFogEnd / Math.max(0.25, cfg.flyFog)
   const frame = {
     view, proj, w: scene.RW, h: scene.RH,

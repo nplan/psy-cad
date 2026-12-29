@@ -57,7 +57,11 @@ def _ocp():
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPCAFControl import STEPCAFControl_Reader
     from OCP.TCollection import TCollection_ExtendedString
-    from OCP.TDF import TDF_Label, TDF_LabelSequence
+    from OCP.TDF import TDF_Label
+    try:
+        from OCP.TDF import TDF_LabelSequence
+    except ImportError:
+        from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
     from OCP.TDocStd import TDocStd_Document
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
@@ -101,7 +105,7 @@ def edge_polyline(edge, O):
         return None
     try:
         curve = O["BRepAdaptor_Curve"](edge)
-        td = O["GCPnts_TangentialDeflection"](curve, ANGULAR_DEFL, LINEAR_DEFL, 2, 1.0e-6, MAX_PTS)
+        td = O["GCPnts_TangentialDeflection"](curve, ANGULAR_DEFL, LINEAR_DEFL)
         n = td.NbPoints()
     except Exception:
         return None
@@ -116,7 +120,11 @@ def edge_polyline(edge, O):
     else:
         role = 2
     raw = []
-    for i in range(1, n + 1):
+    if n > MAX_PTS:
+        idxs = [1 + round(k * (n - 1) / (MAX_PTS - 1)) for k in range(MAX_PTS)]
+    else:
+        idxs = range(1, n + 1)
+    for i in idxs:
         p = td.Value(i)
         raw.append((p.X(), p.Y(), p.Z()))
     pts = merge_short_steps(raw, MIN_STEP_MM)
@@ -128,10 +136,10 @@ def shape_edges(shape, O):
     seams = set()
     fexp = O["TopExp_Explorer"](shape, O["TopAbs_FACE"])
     while fexp.More():
-        face = O["TopoDS"].Face_s(fexp.Current())
+        face = getattr(O["TopoDS"], "Face_s", O["TopoDS"].Face)(fexp.Current())
         eexp = O["TopExp_Explorer"](face, O["TopAbs_EDGE"])
         while eexp.More():
-            e = O["TopoDS"].Edge_s(eexp.Current())
+            e = getattr(O["TopoDS"], "Edge_s", O["TopoDS"].Edge)(eexp.Current())
             try:
                 if O["BRep_Tool"].IsClosed_s(e, face):
                     seams.add(shape_key(e))
@@ -142,7 +150,7 @@ def shape_edges(shape, O):
     out, seen = [], set()
     exp = O["TopExp_Explorer"](shape, O["TopAbs_EDGE"])
     while exp.More():
-        e = O["TopoDS"].Edge_s(exp.Current())
+        e = getattr(O["TopoDS"], "Edge_s", O["TopoDS"].Edge)(exp.Current())
         k = shape_key(e)
         exp.Next()
         if k in seen or k in seams:
@@ -258,7 +266,7 @@ def dedup_edges(edges, quant=0.08):
     return keep
 
 
-def orient_and_scale(edges):
+def orient_and_scale(edges, force_z_axis=None):
     """Longest dimension becomes the flight axis (Z); the cross-section spans 2.15 units."""
     mins = [math.inf] * 3
     maxs = [-math.inf] * 3
@@ -268,8 +276,13 @@ def orient_and_scale(edges):
                 mins[i] = min(mins[i], p[i])
                 maxs[i] = max(maxs[i], p[i])
     spans = [maxs[i] - mins[i] for i in range(3)]
-    order = sorted(range(3), key=lambda i: spans[i])
-    ix, iy, iz = order
+    if force_z_axis is not None:
+        iz = force_z_axis
+        rem = [i for i in range(3) if i != iz]
+        ix, iy = rem[0], rem[1]
+    else:
+        order = sorted(range(3), key=lambda i: spans[i])
+        ix, iy, iz = order
     if spans[iy] < spans[ix]:
         ix, iy = iy, ix
     cx = [(mins[i] + maxs[i]) * 0.5 for i in range(3)]
@@ -351,12 +364,12 @@ def write_bin(edges, path):
     return {"segs": n_segs, "edges": len(edges), "parts": n_parts, "bytes": len(out)}
 
 
-def bake_edges(edges, dst):
+def bake_edges(edges, dst, force_z_axis=None):
     """Shared tail of the pipeline: dedup, orient, rank, write."""
     print(f"Collected {len(edges)} edges")
     edges = dedup_edges(edges)
     print(f"After mate dedup: {len(edges)}")
-    edges = orient_and_scale(edges)
+    edges = orient_and_scale(edges, force_z_axis=force_z_axis)
     edges = rank_and_cap(edges)
     print(f"After budget: {len(edges)} edges")
     return write_bin(edges, dst)
@@ -366,7 +379,14 @@ def main():
     if len(sys.argv) < 3:
         print("usage: bake-mech.py INPUT.step OUTPUT.bin", file=sys.stderr)
         sys.exit(2)
-    src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+    args = sys.argv[1:]
+    force_z = None
+    if "--axis" in args:
+        idx = args.index("--axis")
+        ax_map = {"x": 0, "y": 1, "z": 2}
+        force_z = ax_map[args[idx + 1].lower()]
+        args = args[:idx] + args[idx + 2:]
+    src, dst = Path(args[0]), Path(args[1])
     t0 = time.time()
     O = _ocp()
     print(f"Reading {src} ({src.stat().st_size/1e6:.1f} MB)")
@@ -374,7 +394,7 @@ def main():
     _keep_doc = doc  # noqa: F841  (the shape tool is a view onto the document)
     edges, n_parts = collect_instances(shape_tool, O)
     print(f"Walked {n_parts} part instances in {time.time()-t0:.1f}s")
-    bake_edges(edges, dst)
+    bake_edges(edges, dst, force_z_axis=force_z)
     print(f"Done in {time.time()-t0:.1f}s")
 
 
