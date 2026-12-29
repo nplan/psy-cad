@@ -73,6 +73,56 @@ export function renderSection(section, sr, seconds) {
   return renderEvents(eventsBetween(offset, offset + seconds).map(e => ({...e, t: e.t - offset})), sr, seconds)
 }
 
+// ---- Parametric styles: any key, mode, tempo and energy ---------------------------------
+// Tonally clear cadences (chords as semitones above the tonic): major I–IV–V–I, minor
+// i–iv–V–i with the raised leading tone (harmonic minor), so the key is unambiguous.
+const PROG = {
+  major: [[0, 4, 7], [5, 9, 12], [7, 11, 14], [0, 4, 7]],
+  minor: [[0, 3, 7], [5, 8, 12], [7, 11, 14], [0, 3, 7]],
+}
+const MELODY = [0, 1, 2, 1, 2, 0, 1, 2]   // indices into the current chord
+
+/**
+ * Events for an original loop in `tonic` (pitch class 0–11) and `mode`, at `bpm`, with
+ * energy 0..1: calm = soft sustained pads and a slow melody; energetic = loud, kick on
+ * every beat, 16th hats, busy bright melody with more harmonics.
+ */
+export function styleEvents({tonic = 0, mode = 'major', bpm = 120, energy = 0.5, seconds = 8}) {
+  const out = [], beat = 60 / bpm, bar = beat * 4
+  const root = 48 + tonic                      // chord register C3..B3
+  const g = 0.35 + 0.65 * energy               // overall level
+  for (let b = 0; b * bar < seconds; b++) {
+    const t0 = b * bar, chord = PROG[mode][b % 4]
+    for (const k of chord) out.push({t: t0, dur: bar * 0.97, kind: 'tone', midi: root + k, gain: 0.05 * g, harmonics: 3})
+    out.push({t: t0, dur: bar * 0.97, kind: 'tone', midi: root - 12 + chord[0], gain: 0.07 * g, harmonics: 2})
+    // Melody: chord tones, denser and an octave higher with energy.
+    const steps = energy > 0.55 ? 8 : energy > 0.3 ? 4 : 2
+    for (let s = 0; s < steps; s++) {
+      out.push({t: t0 + s * bar / steps, dur: bar / steps * 0.9, kind: 'tone', midi: root + 12 + (energy > 0.55 ? 12 : 0) + chord[MELODY[s % 8]], gain: 0.12 * g, harmonics: energy > 0.55 ? 6 : 3})
+    }
+    if (energy > 0.25) for (let q = 0; q < 4; q++) out.push({t: t0 + q * beat, dur: 0.14, kind: 'kick', gain: 0.45 * g * (energy > 0.55 || q % 2 === 0 ? 1 : 0)})
+    const hats = energy > 0.55 ? 16 : energy > 0.25 ? 8 : 0
+    for (let h = 0; h < hats; h++) out.push({t: t0 + h * bar / hats, dur: 0.03, kind: 'hat', gain: 0.03 * g})
+  }
+  return out.filter(e => e.t < seconds)
+}
+
+export function renderStyle(opts, sr = 48000) {
+  const seconds = opts.seconds || 8
+  return renderEvents(styleEvents({...opts, seconds}), sr, seconds)
+}
+
+/** 16-bit mono PCM WAV of an array of {samples} sections back to back. */
+export function wavOf(samples, sr = 48000) {
+  const buf = Buffer.alloc(44 + samples.length * 2)
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + samples.length * 2, 4); buf.write('WAVE', 8)
+  buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22)
+  buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34)
+  buf.write('data', 36); buf.writeUInt32LE(samples.length * 2, 40)
+  for (let i = 0; i < samples.length; i++) buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), 44 + i * 2)
+  return buf
+}
+
 /** 16-bit mono PCM WAV of the full loop (major then minor), for browser playback tests. */
 export function loopWav(sr = 48000, seconds = loopDuration()) {
   const {samples} = renderEvents(eventsBetween(0, seconds), sr, seconds)

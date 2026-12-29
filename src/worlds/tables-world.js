@@ -320,7 +320,6 @@ function buildSheetGeometry(fly, seed) {
   const quads = []   // 10 floats/quad
   const glyphs = []  // 12 floats/glyph (static text)
   const digits = []  // 12 floats/slot (rolling digits)
-  const cursorCells = []
 
   const addLine = (x0, y0, x1, y1, w, alpha, role, lseed) => {
     lines.push(x0, y0, 0, x1, y1, 0, w, alpha, role, lseed)
@@ -454,12 +453,6 @@ function buildSheetGeometry(fly, seed) {
     const fx0 = colX[C_FX + 1], fx1 = colX[C_FX + 2]
     const fw = addText(`=B${R}+${L_CALC}${R}`, fx0, fx1, yLow, yTop, 0, 4, rowSeed, (C_FX + 1) / nCols, 0.82, 0, fxFormulaH)
     addNumber(iF(r), fx0 + fw + 0.03, fx1, yLow, yTop, hLive, FX_DEC, signed, 4, rowSeed, (C_FX + 1) / nCols, maxF)
-
-    cursorCells.push(
-      {x0: colX[2], x1: colX[3], y0: yLow, y1: yTop},
-      {x0: colX[C_CALC + 1], x1: colX[C_CALC + 2], y0: yLow, y1: yTop},
-      {x0: fx0, x1: fx1, y0: yLow, y1: yTop},
-    )
   }
 
   // Totals row: static columns are real sums (or ~means) of their cells; live columns
@@ -492,7 +485,6 @@ function buildSheetGeometry(fly, seed) {
     digitCount: digits.length / 12,
     lineCount: lines.length / 10,
     nRows, rollB, rollC, decB, toFx, iTot,
-    cursorCells,
   }
 }
 
@@ -543,7 +535,7 @@ function mul4(a, b) {
   return o
 }
 
-// Deterministic per-sheet-instance offsets so each sheet's cursor and progress bar
+// Deterministic per-sheet-instance offsets so each sheet's progress bar
 // run on their own phase (no synchronized marching, no jumps between stations).
 const instanceSeed = (k, s) => hash1(k * 4.17 + s * 1.31 + 0.5)
 
@@ -598,9 +590,8 @@ export class TablesFlyWorld {
 
     this.marker = this.fly.createQuadVAO(new Float32Array([0, 0, 0.03, 0.5, 0.5, 0, 3, 3, 0.4, 0.42]))
     // Integrated phases (advanced by dt × speed each frame). Changing a speed knob
-    // changes the rate only, so values, cursor and progress never jump.
+    // changes the rate only, so values and progress never jump.
     this.recalcPhase = 0
-    this.cursorPhase = 0
     this.progressPhase = 0
     this.ready = true
   }
@@ -622,7 +613,6 @@ export class TablesFlyWorld {
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     const recalc = cfg.tableRecalc ?? 0.85
     this.recalcPhase += dt * (0.28 + recalc * 0.55)
-    this.cursorPhase += dt * 0.55 * (cfg.tableCursor ?? 0.7)
     this.progressPhase += dt * (0.45 + recalc * 0.35)
 
     const kMin = Math.floor((flyZ - 0.1) / sheetGap)
@@ -643,7 +633,7 @@ export class TablesFlyWorld {
     }
     if (!visible.length) return
 
-    // Pass 1: backing quads and live sparklines, then each sheet's cursor + progress strip.
+    // Pass 1: backing quads and live sparklines, then each sheet's recalc progress strip.
     const pQuad = this.fly.progQuad
     this.fly.bindCommon(pQuad, tFrame)
     if (pQuad.u.uAnim) gl.uniform1f(pQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
@@ -653,32 +643,13 @@ export class TablesFlyWorld {
       gl.bindVertexArray(v.sh.quads.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
     }
-    if ((cfg.tableCursor ?? 0) > 0.02) {
-      gl.bindVertexArray(this.marker.vao)
-      for (const v of visible) {
-        const cells = v.sh.cursorCells
-        const seed = instanceSeed(v.k, v.s)
-        const n = cells.length
-        const pos = ((this.cursorPhase + seed * n) % n + n) % n
-        const i0 = pos | 0
-        // Ease between cells so the cursor glides, then rests briefly on each cell.
-        const fr = pos - i0
-        const f = fr * fr * (3 - 2 * fr)
-        const a = cells[i0]
-        const b = cells[(i0 + 1) % n]
-        const x0 = a.x0 + (b.x0 - a.x0) * f
-        const x1 = a.x1 + (b.x1 - a.x1) * f
-        const y0 = a.y0 + (b.y0 - a.y0) * f
-        const y1 = a.y1 + (b.y1 - a.y1) * f
-        const local = mat4Plane((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.02, 0, Math.abs(x1 - x0), Math.abs(y1 - y0), 1)
-        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, local))
-        gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-        const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + seed * TAU)
-        const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
-        gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-      }
+    gl.bindVertexArray(this.marker.vao)
+    for (const v of visible) {
+      const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + instanceSeed(v.k, v.s) * TAU)
+      const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
+      gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
+      gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
     }
 
     // Pass 2: gridlines and the double totals rule

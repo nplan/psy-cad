@@ -4,6 +4,10 @@
 // =====================================================================================
 import {fetchPsyz, mat4Plane, wrapPhase} from '../fly3d.js'
 
+// Below this slider value the tunnels are Off (brightness would be < 0.01% anyway).
+const VIA_OFF = 0.01
+const VIA_DEFAULT = 0.4
+
 const hash1 = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453123; return s - Math.floor(s) }
 
 // Map the 12 copper layers to rich palette roles (0..5) so every layer in the stack reads distinctly
@@ -259,7 +263,12 @@ export class PcbFlyWorld {
     const stackPeriod = 12.15 * layerGap
     const fogEnd = frame.fogEnd
     const density = Math.max(0.15, Math.min(1.0, cfg.pcbDensity ?? 1))
-    const viaScale = cfg.flyVias
+    // Via tunnels: the slider sets brightness on a perceptual (squared) curve, so the
+    // low end has fine control and 0 fades smoothly to Off. Width only trims a little.
+    const viaLevel = Math.max(0, cfg.flyVias ?? VIA_DEFAULT)
+    const viaAlpha = viaLevel * viaLevel
+    const viaOn = viaLevel > VIA_OFF
+    const viaWidth = 0.72 + 0.28 * Math.min(viaLevel, 1)
     const pourAmt = cfg.pcbPour ?? 1
 
     const kMin = Math.floor((flyZ - stackSpan - 0.5) / stackPeriod)
@@ -301,11 +310,13 @@ export class PcbFlyWorld {
 
       // Continuous via tunnels. Always the full set — width/brightness only, never a subset.
       // Via z is authored in layer-index units, so the model scales z by -layerGap.
-      if (L.drill && viaScale > 0.02 && this.viasCols) {
+      if (L.drill && viaOn && this.viasCols) {
         const dEnd = stackD0 + stackPeriod
         if (dEnd > flyZ - 0.2 && stackD0 < flyZ + fogEnd) {
-          gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * (0.55 + 0.45 * Math.min(viaScale, 1.6)))
+          gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth * viaWidth)
+          gl.uniform1f(pLine.u.uAlphaMul, viaAlpha)
           drawLines(this.viasCols, plane(stackD0, -layerGap), 1, hueOff + 0.25)
+          gl.uniform1f(pLine.u.uAlphaMul, 1)
           gl.uniform1f(pLine.u.uLineWidth, frame.lineWidth)
         }
       }
@@ -345,7 +356,7 @@ export class PcbFlyWorld {
     }
 
     // ---- Pass 2: Pads & Via Annular Rings (SDF quads) ----
-    if (L.pads || (L.drill && viaScale > 0.02)) {
+    if (L.pads || (L.drill && viaOn)) {
       this.fly.bindCommon(pQuad, frame)
       for (let k = kMin; k <= kMax; k++) {
         const stackD0 = k * stackPeriod
@@ -363,12 +374,14 @@ export class PcbFlyWorld {
             }
           }
         }
-        if (L.drill && viaScale > 0.02 && this.viaRingsTop) {
+        if (L.drill && viaOn && this.viaRingsTop) {
           const dEnd = stackD0 + stackSpan
           if (dEnd > flyZ - 0.1 && stackD0 < flyZ + fogEnd) {
             const viaModel = plane(stackD0, -layerGap)
+            gl.uniform1f(pQuad.u.uAlphaMul, viaAlpha)
             drawQuads(this.viaRingsTop, viaModel, 1, hueOff + 0.25)
             drawQuads(this.viaRingsBot, viaModel, 1, hueOff + 0.25)
+            gl.uniform1f(pQuad.u.uAlphaMul, 1)
           }
         }
       }

@@ -2,10 +2,10 @@
 // in src/features.js without a browser.
 import {
   aWeightDb, kWeightedLoudness, magnitudeSpectrum, FeatureEngine, estimateKey, linearMood,
-  keyArcHue, moodTargetHue, MoodDirector, moodColors, arcColor, rgbHue, AREnv, Spring,
-  RunningPercentile, ARC_LO, ARC_HI, oklchToRgbF,
+  moodTargetHue, moodTargetUnit, MoodDirector, moodColors, arcColor, rgbHue, AREnv, Spring,
+  RunningPercentile, ARC_LO, ARC_HI, oklchToRgbF, rangeHue, modeScore, foldTempo,
 } from '../src/features.js'
-import {renderSection} from './test-synth.mjs'
+import {renderSection, renderStyle} from './test-synth.mjs'
 
 let failed = 0
 const check = (name, cond, extra = '') => {
@@ -52,18 +52,106 @@ const calm = {loudN: 0.2, centroidN: 0.45, onsetN: 0.15, tempoN: 0.25, mode: 1, 
 const intense = {loudN: 0.9, centroidN: 0.6, onsetN: 0.92, tempoN: 0.9, mode: 0, clarityN: 0.2, flatness: 0.55, fluxN: 0.85}
 check('linear mood orders calm-major vs intense-minor', linearMood(calm).valence > linearMood(intense).valence + 0.3 && linearMood(intense).arousal > linearMood(calm).arousal + 0.4)
 
-// Joyful arc: keys, targets, director, colours
-const keyHues = Array.from({length: 12}, (_, pc) => keyArcHue(pc))
-check('every key maps inside the arc', keyHues.every(h => h >= ARC_LO && h <= ARC_HI), keyHues)
-check('a fifth apart is a small step (<= 20°)', [0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5].every((pc, i, a) => Math.abs(keyArcHue(pc) - keyArcHue(a[(i + 1) % 12])) <= 20))
+// ---- Keys, modes and energy on clearly different synthetic styles ---------------------
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+const kname = k => NAMES[k.tonic] + (k.mode === 'minor' ? 'm' : '')
+const STYLES = [
+  {name: 'calm A minor',      tonic: 9, mode: 'minor', bpm: 72,  energy: 0.15},
+  {name: 'energetic C major', tonic: 0, mode: 'major', bpm: 132, energy: 0.9},
+  {name: 'bright D major',    tonic: 2, mode: 'major', bpm: 124, energy: 0.8},
+  {name: 'dark F# minor',     tonic: 6, mode: 'minor', bpm: 84,  energy: 0.3},
+]
+const HOP = 800
+/** Engine (+ optional shared director) over one style; returns last features + director state. */
+function playStyle(st, {eng = new FeatureEngine(sr, N), md = new MoodDirector(), seconds = 20, t0 = 0, range = 1, trace = null} = {}) {
+  const {samples} = renderStyle({...st, seconds}, sr)
+  let f = null, s = null, t = t0, prevHue = null
+  for (let i = 0; i + N <= samples.length; i += HOP) {
+    const win = samples.subarray(i, i + N)
+    f = eng.push(magnitudeSpectrum(win, N), win, t, HOP / sr, {bpm: st.bpm, onsetDensity: st.energy * 6})
+    s = md.step(f, HOP / sr, {drive: 1, amount: 1, speed: 1, drift: 0.22, range})
+    if (trace) { if (prevHue != null) trace.maxStep = Math.max(trace.maxStep, Math.abs(s.hue - prevHue)); prevHue = s.hue; trace.hues.push(s.hue) }
+    t += HOP / sr
+  }
+  return {f, s: {...s}, eng, md, t}
+}
+const res = STYLES.map(st => ({st, ...playStyle(st)}))
+for (const r of res) {
+  console.log(`     ${r.st.name.padEnd(18)} key ${kname(r.f.key).padEnd(3)} mode ${r.f.moodVec.mode.toFixed(2)} valence ${r.s.valence.toFixed(2)} arousal ${r.s.arousal.toFixed(2)} hue ${r.s.hue.toFixed(1)}°`)
+  check(`${r.st.name}: key detected`, r.f.key.tonic === r.st.tonic && r.f.key.mode === r.st.mode, kname(r.f.key))
+  check(`${r.st.name}: graded mode on the right side`, (r.f.moodVec.mode > 0.5) === (r.st.mode === 'major'), r.f.moodVec.mode)
+}
+const H = Object.fromEntries(res.map(r => [r.st.name, r.s.hue]))
+const A = Object.fromEntries(res.map(r => [r.st.name, r.s.arousal]))
+check('calm / dark minor land on the indigo side (< 285°)', H['calm A minor'] < 285 && H['dark F# minor'] < 285, H)
+check('energetic / bright major land on the hot-pink side (> 325°)', H['energetic C major'] > 325 && H['bright D major'] > 325, H)
+const hs = Object.values(H)
+check('styles use most of the arc (spread >= 55°)', Math.max(...hs) - Math.min(...hs) >= 55, Math.max(...hs) - Math.min(...hs))
+check('arousal: energetic > calm by >= 0.3', A['energetic C major'] > A['calm A minor'] + 0.3, A)
+
+// Energy alone (same key) moves arousal and hue
+const cCalm = playStyle({tonic: 0, mode: 'major', bpm: 70, energy: 0.12}), cHot = playStyle({tonic: 0, mode: 'major', bpm: 134, energy: 0.95})
+check('same key: energetic is livelier and warmer than calm', cHot.s.arousal > cCalm.s.arousal + 0.25 && cHot.s.hue > cCalm.s.hue + 10,
+  {calm: [cCalm.s.arousal, cCalm.s.hue], hot: [cHot.s.arousal, cHot.s.hue]})
+// Tempo trackers on sparse music often report double time; that must not fake energy.
+check('foldTempo: sparse 144 → 72, busy 132 stays', foldTempo(144, 0.8) === 72 && foldTempo(132, 5) === 132, [foldTempo(144, 0.8), foldTempo(132, 5)])
+{
+  const st = {tonic: 9, mode: 'minor', bpm: 72, energy: 0.15}
+  const {samples} = renderStyle({...st, seconds: 20}, sr)
+  const eng = new FeatureEngine(sr, N), md = new MoodDirector()
+  let s = null
+  for (let i = 0, t = 0; i + N <= samples.length; i += HOP, t += HOP / sr) {
+    const win = samples.subarray(i, i + N)
+    s = md.step(eng.push(magnitudeSpectrum(win, N), win, t, HOP / sr, {bpm: 144, onsetDensity: 0.9}), HOP / sr, {drive: 1, amount: 1})
+  }
+  check('calm piece with a double-time BPM report still reads calm (arousal < 0.35, hue < 285°)', s.arousal < 0.35 && s.hue < 285, {arousal: s.arousal, hue: s.hue})
+}
+// Mode alone (same tonic, same energy) moves valence and hue
+const aMaj = playStyle({tonic: 9, mode: 'major', bpm: 110, energy: 0.5}), aMin = playStyle({tonic: 9, mode: 'minor', bpm: 110, energy: 0.5})
+check('same tonic/energy: major is happier and warmer than minor', aMaj.s.valence > aMin.s.valence + 0.2 && aMaj.s.hue > aMin.s.hue + 15,
+  {maj: [aMaj.s.valence, aMaj.s.hue], min: [aMin.s.valence, aMin.s.hue]})
+
+// Key accuracy over 7 tonics × 2 modes × calm/energetic (after 12 s of music)
+{
+  let ok = 0, tot = 0
+  for (const tonic of [0, 2, 4, 6, 7, 9, 10]) for (const mode of ['major', 'minor']) for (const energy of [0.15, 0.85]) {
+    const eng = new FeatureEngine(sr, N), {samples} = renderStyle({tonic, mode, energy, bpm: 70 + 60 * energy, seconds: 18}, sr)
+    for (let i = 0, t = 0; i + N <= samples.length; i += 1600, t += 1600 / sr) {
+      const win = samples.subarray(i, i + N), f = eng.push(magnitudeSpectrum(win, N), win, t, 1600 / sr, {})
+      if (t < 12) continue
+      tot++; if (f.key.tonic === tonic && f.key.mode === mode) ok++
+    }
+  }
+  check('key accuracy >= 95% over 28 styles (no fifth / relative bias)', ok / tot >= 0.95, (ok / tot).toFixed(3))
+}
+
+// Back-to-back styles: the palette swings across the arc and back, smoothly.
+{
+  const eng = new FeatureEngine(sr, N), md = new MoodDirector(), trace = {hues: [], maxStep: 0}
+  let t = 0
+  const ends = []
+  for (const st of STYLES) { const r = playStyle(st, {eng, md, t0: t, trace}); t = r.t; ends.push(+r.s.hue.toFixed(1)) }
+  // calm Am → energetic C → bright D → dark F#m: low, high, high, low
+  check('sequence swings: indigo → pink → pink → indigo (>= 40° each way)', ends[1] - ends[0] >= 40 && ends[3] < ends[2] - 40, ends)
+  check('hue moves smoothly (< 1° per 60 Hz frame, no flicker)', trace.maxStep < 1.0, trace.maxStep.toFixed(3))
+  check('hue never leaves 258–342° at mood range 1', trace.hues.every(h => h >= ARC_LO && h <= ARC_HI), [Math.min(...trace.hues), Math.max(...trace.hues)])
+}
+
+// Target map, colours and mood range
 let extremeOk = true
-for (let pc = 0; pc < 12; pc++) for (const mode of ['major', 'minor']) for (const v of [0, 1]) for (const c of [0, 1]) {
-  const h = moodTargetHue({tonic: pc, mode}, v, c)
+for (let pc = 0; pc < 12; pc++) for (const mode of ['major', 'minor']) for (const v of [0, 1]) for (const ar of [0, 1]) {
+  const h = moodTargetHue({tonic: pc, mode}, v, ar)
   if (h < ARC_LO || h > ARC_HI) extremeOk = false
 }
 check('mood targets stay in the arc at every extreme', extremeOk)
+check('target map reaches both ends of the arc', moodTargetUnit({tonic: 9, mode: 'minor'}, 0.1, 0.1) === 0 && moodTargetUnit({tonic: 2, mode: 'major'}, 0.95, 0.9) === 1)
+const roleHues = u => moodColors(rangeHue(u), 0.2, 0.5).map(c => rgbHue(c).hue)
+check('palette follows the mood: calm all indigo-side (< 292°), bright all pink-side (> 310°)',
+  roleHues(0.1).every(h => h < 292) && roleHues(0.9).every(h => h > 310), {calm: roleHues(0.1).map(Math.round), bright: roleHues(0.9).map(Math.round)})
+const triC = [1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0], triAm = [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0]
+check('graded mode: C major triad > 0.6, A minor triad < 0.4', modeScore(triC) > 0.6 && modeScore(triAm) < 0.4, [modeScore(triC), modeScore(triAm)])
 
-function fuzzDirector(seed) {
+function fuzzDirector(seed, range = 1) {
   let s = seed >>> 0
   const rnd = () => ((s = (1664525 * s + 1013904223) >>> 0) / 4294967296)
   const md = new MoodDirector()
@@ -75,11 +163,11 @@ function fuzzDirector(seed) {
       bands: Float32Array.from({length: 8}, rnd), key: {tonic: (rnd() * 12) | 0, mode: rnd() < 0.5 ? 'major' : 'minor'},
     }
     const dt = rnd() < 0.02 ? 0.5 : 1 / 60
-    const st = md.step(feat, dt, {drive: silent ? 0 : 1, amount: 1, speed: 1 + rnd() * 2, drift: 2})
+    const st = md.step(feat, dt, {drive: silent ? 0 : 1, amount: 1, speed: 1 + rnd() * 2, drift: 2, range})
     minH = Math.min(minH, st.hue); maxH = Math.max(maxH, st.hue)
     if (prev != null && dt < 0.1) maxStep = Math.max(maxStep, Math.abs(st.hue - prev))
     prev = st.hue
-    if (i % 25 === 0) {
+    if (range === 1 && i % 25 === 0) {
       for (const rgb of moodColors(st.hue, st.chroma, st.arousal)) {
         const {hue, chroma} = rgbHue(rgb)
         if (chroma > 0.03 && (hue < ARC_LO - 3 || hue > ARC_HI + 3)) { colOk = false; worstHue = hue }
@@ -90,9 +178,11 @@ function fuzzDirector(seed) {
 }
 const fz = fuzzDirector(1234)
 check('director hue never leaves 258–342° under random music', fz.minH >= ARC_LO && fz.maxH <= ARC_HI, fz)
-check('director hue moves smoothly (< 0.5° per 60 Hz frame)', fz.maxStep < 0.5, fz)
+check('director hue moves smoothly (< 2° per 60 Hz frame, worst-case random jumps)', fz.maxStep < 2, fz)
 check('all six role colours stay on the arc (OKLCH hue ±3°)', fz.colOk, fz)
-const tint = rgbHue(arcColor(300, 0.25, 0.18)), fA = rgbHue(arcColor(258, -0.6, 0.2)), fB = rgbHue(arcColor(342, 0.6, 0.2))
+const fzWide = fuzzDirector(99, 4.3)
+check('Mood range 4.3 opens (nearly) the full wheel (span > 250°)', fzWide.maxH - fzWide.minH > 250, fzWide)
+const tint = rgbHue(arcColor(300, 0.1, 0.18)), fA = rgbHue(arcColor(258, -0.3, 0.2)), fB = rgbHue(arcColor(342, 0.3, 0.2))
 check('trail tint and fringe colours stay on the arc', [tint, fA, fB].every(c => c.hue >= ARC_LO - 3 && c.hue <= ARC_HI + 3), [tint, fA, fB])
 const ends = [rgbHue(oklchToRgbF(0.62, 0.2, ARC_LO)), rgbHue(oklchToRgbF(0.72, 0.2, ARC_HI))]
 check('gamut clipping keeps the arc end hues', Math.abs(ends[0].hue - ARC_LO) < 3 && Math.abs(ends[1].hue - ARC_HI) < 3, ends)

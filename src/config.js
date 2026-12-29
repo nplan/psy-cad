@@ -55,7 +55,9 @@ export const KNOB_GROUPS = [
     knobs: [
       {key: 'pcbSpacing', label: 'Layer spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
       {key: 'pcbDensity', label: 'Trace density', min: 0.25, max: 1.0, step: 0.05, def: 0.92},
-      {key: 'flyVias',    label: 'Via tunnels',   min: 0.0,  max: 2.0, step: 0.05, def: 1.00},
+      // Brightness on a squared (perceptual) curve; 0 = Off, 1 = the old full strength.
+      {key: 'flyVias',    label: 'Via tunnels',   min: 0.0,  max: 1.5, step: 0.01, def: 0.40, fmt: v => v < 0.01 ? 'Off' : v.toFixed(2),
+        hint: 'Via tunnel brightness (perceptual). 0 = Off'},
       {key: 'pcbPour',    label: 'Pour edges',    min: 0.0,  max: 1.5, step: 0.05, def: 0.85},
     ],
   },
@@ -81,7 +83,6 @@ export const KNOB_GROUPS = [
       {key: 'tableSpacing', label: 'Sheet spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
       {key: 'tableDensity', label: 'Grid density',  min: 0.4,  max: 1.0, step: 0.05, def: 1.00},
       {key: 'tableRecalc',  label: 'Recalc speed',  min: 0.0,  max: 2.0, step: 0.05, def: 0.85},
-      {key: 'tableCursor',  label: 'Cursor speed',  min: 0.0,  max: 2.0, step: 0.05, def: 0.70},
     ],
   },
   {
@@ -104,7 +105,10 @@ export const KNOB_GROUPS = [
     section: 'music',
     title: 'Mood',
     knobs: [
-      {key: 'moodAmount',  label: 'Mood colours',      min: 0, max: 1.0, step: 0.05, def: 0.85},
+      {key: 'moodAmount',  label: 'Mood colours',      min: 0, max: 1.0, step: 0.05, def: 1.0},
+      // 1 = the joyful indigo-to-pink arc (258°–342°, 84°); up to 360/84 = the full wheel.
+      {key: 'moodRange',   label: 'Mood range',        min: 0.5, max: 4.3, step: 0.05, def: 1.0,
+        fmt: v => Math.min(360, Math.round(84 * v)) + '°', hint: 'Hue span the mood can use. 84° = indigo to pink, 360° = full wheel'},
       {key: 'moodSpeed',   label: 'Mood speed',        min: 0.25, max: 3.0, step: 0.05, def: 1.0},
       {key: 'hueDrift',    label: 'Idle drift',        min: 0, max: 2.0, step: 0.05, def: 0.22},
       {key: 'hueShift',    label: 'Colour phase',      min: 0, max: 6.28, step: 0.05, def: 0.0},
@@ -149,7 +153,9 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 // v5 (Phase C): per-part mechanical explode, turntable and lane knobs.
 // v6 (Phase D): mood palette default, continuous music brightness, band react,
 //               intensity folded into exposure, panel regrouped.
-export const CONFIG_VERSION = 6
+// v7 (Round 1): via tunnel slider is perceptual brightness (0 = Off), Tables cursor
+//               removed, mood range knob, livelier mood (Mood colours default 1.0).
+export const CONFIG_VERSION = 7
 
 // The tone curve changed in v4, so saved grade values from older configs no longer
 // mean the same thing. Those keys fall back to the new defaults once.
@@ -210,7 +216,7 @@ const LEGACY_TYPES = {
   mechanical: 'mech', floorplan: 'pcb3d', topo: 'pcb3d', csv: 'tables',
 }
 
-const RETIRED_KEYS = ['bassReact', 'midReact', 'highReact', 'intensity', 'textureRes', 'mechYaw']
+const RETIRED_KEYS = ['bassReact', 'midReact', 'highReact', 'intensity', 'textureRes', 'mechYaw', 'tableCursor']
 
 /** Map retired v2/v3 keys onto the current knob set, then drop anything unknown. */
 function migrateRaw(raw) {
@@ -248,6 +254,17 @@ function migrateRaw(raw) {
     // Intensity duplicated exposure; fold a changed intensity into exposure instead.
     const inten = num(src.intensity), expo = num(src.exposure)
     if (inten !== undefined && expo !== undefined && Math.abs(inten - 0.92) > 1e-3) src.exposure = expo * inten / 0.92
+  }
+  if (ver < 7) {
+    // Via tunnels used to change line width only (default 1.0, still bright when low).
+    // The old default becomes the new subtle default; a deliberate value is rescaled
+    // so 'a bit lower' stays 'a bit lower' on the new brightness curve.
+    const v = num(src.flyVias)
+    if (v === undefined || Math.abs(v - 1) < 1e-3) delete src.flyVias
+    else src.flyVias = Math.min(1.5, v * 0.4)
+    // Mood colours default rose to 1.0 (the old 0.85 default held colours back).
+    const ma = num(src.moodAmount)
+    if (ma !== undefined && Math.abs(ma - 0.85) < 1e-3) delete src.moodAmount
   }
   for (const k of RETIRED_KEYS) delete src[k]
   return src

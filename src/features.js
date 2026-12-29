@@ -4,18 +4,20 @@
 //  Ported from the music-reactivity research branch (demo/music-reactivity/features.js,
 //  docs/music-reactivity.md) and adapted for v3:
 //    - one 4096-point spectrum per frame from the AnalyserNode (A-weighted loudness,
-//      centroid, flatness, flux, 8 log bands, 200–3500 Hz chroma → key and mode);
+//      centroid, flatness, flux, 8 log bands, 110–4200 Hz chroma with harmonic
+//      suppression → key with hysteresis and a graded major/minor score);
 //    - onsets and tempo stay in the AudioWorklet, which owns the audio clock;
-//    - every hue lives on the joyful OKLCH arc 258° (electric indigo) → 342° (hot pink).
-//      Keys are spread along that arc instead of round the full wheel, hue is sprung
-//      linearly (the arc never crosses 0°, so nothing can take the long way round),
-//      and every target and output is clamped to the arc.
+//    - mood (valence leads, arousal adds energy, the key adds a small signature) sets a
+//      position u in [0, 1] across the mood range. Range 1 = the joyful OKLCH arc 258°
+//      (electric indigo) → 342° (hot pink); the Mood range knob can widen it to the full
+//      wheel. u is sprung and clamped, so a hue never takes the long way round.
 //  Pure module: no DOM, no WebGL, so node can test it (tools/test-features.mjs).
 // =====================================================================================
 
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 export const clamp01 = x => clamp(x, 0, 1)
 export const lerp = (a, b, t) => a + (b - a) * t
+const smooth01 = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t) }
 
 export const ARC_LO = 258
 export const ARC_HI = 342
@@ -32,11 +34,11 @@ export const RECOMMENDED = {
   bandAttack: 0.020,
   bandRelease: 0.180,
   normWindow: 5,
-  paletteOmega: 0.28,
-  keyOmega: 0.22,
-  valenceHueNudge: 12,
-  centroidHueNudge: 8,
-  minorCool: 14,
+  // Critically damped springs (rad/s). Valence/arousal/chroma, then the hue position
+  // follows them: a mood change crosses most of the arc in ~3–4 s, with no overshoot
+  // and no flicker. (Was 0.28 / 0.22 chained: ~15–20 s, so colours barely moved.)
+  paletteOmega: 1.6,
+  hueOmega: 1.3,
   // Neon lines on black need more chroma than the research demo's UI swatches.
   chromaLo: 0.15,
   chromaHi: 0.22,
@@ -46,6 +48,16 @@ export const RECOMMENDED = {
   restArousal: 0.32,
   restHue: 302,
 }
+
+// Chroma / key tracking (see FeatureEngine.push). Exported so tests can sweep them.
+// Tuned on tools/test-synth.mjs styles (7 keys × major/minor × calm/energetic): 100% key,
+// ~99% mode once ~12 s of music is heard. Key is a song-level property, so the chroma
+// memory is long; the hue still moves within seconds through valence and arousal.
+export const KEY_TUNING = {lo: 110, hi: 4200, pow: 1, tau: 12, margin: 0.01, hold: 1.2, sup: 0.9, supHi: 2000, tauFast: 2.5, novLo: 0.5, novHi: 0.85, minPitch: 1e-4}
+const HARMONICS = [3, 5, 6]
+// Absolute level range for arousal (A-weighted dBFS of the analysed signal).
+const LEVEL_LO_DB = -42
+const LEVEL_HI_DB = -16
 
 export const BAND_EDGES = [40, 80, 160, 320, 640, 1280, 2560, 5120, 16000]
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -185,11 +197,35 @@ export function estimateKey(chroma) {
   return best
 }
 
+/**
+ * Graded mode in [0, 1]: best major vs best minor correlation. Relative keys (C / Am)
+ * share notes, so ambiguous music sits near 0.5 instead of flipping between 0 and 1.
+ */
+export function modeScore(chroma) {
+  let maj = -Infinity, min = -Infinity
+  for (const r of ROTATED) {
+    const c = pearson(chroma, r.prof)
+    if (r.mode === 'major') maj = Math.max(maj, c); else min = Math.max(min, c)
+  }
+  return clamp01(0.5 + (maj - min) * 6)
+}
+
+/** Correlation of a chroma vector with one key profile (for key hysteresis). */
+export function keyCorrelation(chroma, tonic, mode) {
+  return pearson(chroma, ROTATED[(mode === 'minor' ? 12 : 0) + (((tonic % 12) + 12) % 12)].prof)
+}
+
 export function linearMood(v) {
-  const arousal = clamp01(0.28 * v.loudN + 0.22 * v.onsetN + 0.28 * v.tempoN + 0.22 * v.fluxN)
+  // Absolute level matters: the 5 s normalizer alone makes every song look mid-energy.
+  const level = v.levelN ?? v.loudN
+  // Real activity (level, onsets, flux) leads; the BPM number only nudges, because
+  // trackers lock to double time on sparse music.
+  const arousal = clamp01(0.32 * level + 0.06 * v.loudN + 0.30 * v.onsetN + 0.14 * v.tempoN + 0.18 * v.fluxN)
   const valence = clamp01(
-    0.42 * v.mode + 0.22 * v.clarityN + 0.16 * (1 - v.flatness) +
-    0.20 * (0.35 + 0.65 * v.centroidN) - 0.18 * Math.max(0, v.onsetN - 0.65),
+    // Mode leads. Clarity only says how sure the key is (a clear minor key is not
+    // happier), so it gets a small weight; brightness and tonal (non-noisy) sound add.
+    0.50 * v.mode + 0.10 * v.clarityN + 0.16 * (1 - v.flatness) +
+    0.24 * (0.35 + 0.65 * v.centroidN) - 0.18 * Math.max(0, v.onsetN - 0.65),
   )
   return {valence, arousal}
 }
@@ -197,6 +233,17 @@ export function linearMood(v) {
 export function centroidToUnit(hz) {
   if (!(hz > 1)) return 0.35
   return clamp01((Math.log(hz) - Math.log(180)) / (Math.log(4500) - Math.log(180)))
+}
+
+/**
+ * Tempo trackers often lock to double (or 2.5x) time on sparse music. If the actual
+ * onset density is far below the claimed beat rate, fold the tempo down by octaves.
+ */
+export function foldTempo(bpm, onsetDensity) {
+  let b = bpm
+  if (!(b > 0)) return 0
+  while (b >= 120 && onsetDensity < 0.6 * (b / 60)) b /= 2
+  return b
 }
 
 export function tempoToUnit(bpm) {
@@ -271,8 +318,9 @@ export class FeatureEngine {
       const f = k * hz
       this.aw[k] = 10 ** (aWeightDb(f) / 10)
       for (let b = 0; b < BAND_EDGES.length - 1; b++) if (f >= BAND_EDGES[b] && f < BAND_EDGES[b + 1]) this.band[k] = b
-      // Chroma skips the kick register (a sweeping kick flattens every pitch class).
-      if (f >= 200 && f <= 3500) {
+      // Chroma: C3..~C8 minus the kick register (a sweeping kick flattens every pitch
+      // class). Bass roots from ~110 Hz count: they carry most of the tonic evidence.
+      if (f >= KEY_TUNING.lo && f <= KEY_TUNING.hi) {
         const pc = (((69 + 12 * Math.log2(f / 440)) % 12) + 12) % 12
         this.pc0[k] = Math.floor(pc) % 12
         this.pcFrac[k] = pc - Math.floor(pc)
@@ -282,6 +330,8 @@ export class FeatureEngine {
     this.hasPrev = false
     this.chroma = new Float64Array(12)
     this.frameChroma = new Float64Array(12)
+    this.chromaShort = new Float64Array(12)
+    this.novelty = 0
     this.bandPow = new Float64Array(8)
     this.bandLo = new Float64Array(8).fill(-60)
     this.bandHi = new Float64Array(8).fill(-20)
@@ -289,7 +339,83 @@ export class FeatureEngine {
     this.loudNorm = new RunningPercentile(RECOMMENDED.normWindow)
     this.fluxNorm = new RunningPercentile(RECOMMENDED.normWindow)
     this.heldKey = null
+    this.candKey = null
+    this.candTime = 0
+    // Own onset detector for arousal (see onsetStep): flux history + onset times.
+    this.fluxHist = []
+    this.onsetTimes = []
+    this.lastOnset = -1e9
+    this.prevFluxV = 0
+    this.frames = 0
     this.out = null
+  }
+
+  /**
+   * Chroma with harmonic suppression. Every note's 3rd and 6th harmonics land on the
+   * fifth above and its 5th harmonic on the major third, which pulled the key estimate
+   * one fifth sharp (C major read as G, D as A). Walk spectral peaks from low to high
+   * and subtract their expected odd-pc harmonics (amplitude ~ 1/h) from a working copy
+   * before folding it into pitch classes. Octave harmonics (2, 4) share the pitch class
+   * and are left alone.
+   */
+  accumulateChroma(mag, bins, hz) {
+    const hm = this.hm || (this.hm = new Float32Array(mag.length))
+    hm.set(mag.subarray ? mag.subarray(0, hm.length) : mag)
+    const kLo = Math.max(2, Math.floor(55 / hz)), kHi = Math.min(bins - 3, Math.ceil(KEY_TUNING.supHi / hz))
+    const c = KEY_TUNING.sup
+    if (c > 0) {
+      for (let k = kLo; k <= kHi; k++) {
+        const m = hm[k]
+        if (m < 1e-7 || m < hm[k - 1] || m < hm[k + 1]) continue
+        // Parabolic peak position for an accurate harmonic location.
+        const den = hm[k - 1] - 2 * m + hm[k + 1]
+        const kp = k + (Math.abs(den) > 1e-12 ? 0.5 * (hm[k - 1] - hm[k + 1]) / den : 0)
+        for (const h of HARMONICS) {
+          const hk = Math.round(h * kp)
+          if (hk + 2 >= bins) break
+          const sc = c / h
+          for (let d = -2; d <= 2; d++) {
+            const v = hm[hk + d] - sc * mag[k + d]
+            hm[hk + d] = v > 0 ? v : 0
+          }
+        }
+      }
+    }
+    let sum = 0
+    for (let k = 1; k < bins; k++) {
+      const pc = this.pc0[k], m = hm[k]
+      if (pc < 0 || !(m > 0)) continue
+      const fr = this.pcFrac[k], w = m ** KEY_TUNING.pow
+      this.frameChroma[pc] += w * (1 - fr)
+      this.frameChroma[(pc + 1) % 12] += w * fr
+      sum += w
+    }
+    // One equal vote per tonal frame: loud and quiet songs count the same, so a quiet
+    // song after a loud one takes over the key memory as fast as the reverse. Frames
+    // with no real pitch content (silence, dither) do not vote at all.
+    const f = sum > KEY_TUNING.minPitch ? 1 / sum : 0
+    for (let i = 0; i < 12; i++) this.frameChroma[i] *= f
+  }
+
+  /**
+   * Onsets from the 4096-point spectral flux: rising edge over an adaptive threshold
+   * (median of the last ~1.5 s × 1.6 + floor), at least 90 ms apart, and not in
+   * silence. Returns onsets per second over the last 4 s.
+   */
+  onsetStep(fluxV, t, rms) {
+    this.frames++
+    const h = this.fluxHist
+    h.push(fluxV)
+    if (h.length > 90) h.shift()
+    const med = h.slice().sort((a, b) => a - b)[h.length >> 1]
+    const th = med * 1.6 + 0.04
+    if (rms > 0.003 && fluxV > th && this.prevFluxV <= th && t - this.lastOnset > 0.09) {
+      this.lastOnset = t
+      this.onsetTimes.push(t)
+    }
+    this.prevFluxV = fluxV
+    while (this.onsetTimes.length && this.onsetTimes[0] < t - 4) this.onsetTimes.shift()
+    return this.onsetTimes.length / 4
   }
 
   push(mag, time, t, dt, {bpm = 0, onsetDensity = 0} = {}) {
@@ -309,27 +435,51 @@ export class FeatureEngine {
       this.prev[k] = m
       const b = this.band[k]
       if (b >= 0) this.bandPow[b] += p
-      const pc = this.pc0[k]
-      if (pc >= 0 && m > 0) {
-        const fr = this.pcFrac[k]
-        this.frameChroma[pc] += m * (1 - fr)
-        this.frameChroma[(pc + 1) % 12] += m * fr
-      }
     }
     this.hasPrev = true
+    this.accumulateChroma(mag, bins, hz)
     const centroid = magSum > 1e-12 ? cNum / magSum : 0
     const flatness = flatN > 8 ? clamp01(Math.exp(flatLog / flatN) / (flatLin / flatN + 1e-12)) : 0
     const fluxV = flux / (fluxDen + 1e-8)
+    const ownDensity = this.onsetStep(fluxV, t, time ? rmsOf(time) : 1)
     const rms = time ? rmsOf(time) : 0
     const rmsDb = 20 * Math.log10(rms + 1e-12)
     // A-weighting as a tilt on the waveform RMS (bin power alone is not loudness).
     const tilt = uPow > 1e-18 ? 10 * Math.log10((aPow + 1e-18) / uPow) : 0
     const aDb = time ? rmsDb + tilt : 10 * Math.log10(aPow + 1e-12)
 
-    const decay = Math.exp(-Math.max(0, dt) / 2.2)
+    // Key: chroma integrated over ~5 s (a whole chord progression, not the current
+    // chord), then hysteresis: a new key must beat the held key's correlation on the
+    // same chroma for KEY_HOLD seconds before it takes over. Stops chord-by-chord flips
+    // between relatives (C / Am / G / Em) that made mode and valence jitter.
+    // Novelty: when the last ~2.5 s no longer resemble the long memory (a new song or a
+    // real modulation), the long memory forgets faster so the key catches up quickly.
+    const dShort = Math.exp(-Math.max(0, dt) / 2.5)
+    for (let i = 0; i < 12; i++) this.chromaShort[i] = this.chromaShort[i] * dShort + this.frameChroma[i]
+    const sim = pearson(this.chromaShort, this.chroma)
+    const novelty = Number.isFinite(sim) ? 1 - smooth01(KEY_TUNING.novLo, KEY_TUNING.novHi, sim) : 0
+    this.novelty += (novelty - this.novelty) * (1 - Math.exp(-Math.max(0, dt) / 1.0))
+    const tau = lerp(KEY_TUNING.tau, KEY_TUNING.tauFast, this.novelty)
+    const decay = Math.exp(-Math.max(0, dt) / tau)
     for (let i = 0; i < 12; i++) this.chroma[i] = this.chroma[i] * decay + this.frameChroma[i]
     const keyNow = estimateKey(this.chroma)
-    if (!this.heldKey || keyNow.clarity > 0.035) this.heldKey = keyNow
+    if (!this.heldKey) this.heldKey = keyNow
+    else if (keyNow.tonic === this.heldKey.tonic && keyNow.mode === this.heldKey.mode) {
+      this.heldKey = keyNow
+      this.candKey = null; this.candTime = 0
+    } else {
+      const heldCorr = keyCorrelation(this.chroma, this.heldKey.tonic, this.heldKey.mode)
+      const same = this.candKey && this.candKey.tonic === keyNow.tonic && this.candKey.mode === keyNow.mode
+      // During novelty (a new song) the margin shrinks so the new key can take over.
+      if (keyNow.corr > heldCorr + KEY_TUNING.margin * (1 - 0.8 * this.novelty)) {
+        this.candTime = same ? this.candTime + dt : dt
+        this.candKey = keyNow
+        if (this.candTime >= KEY_TUNING.hold) { this.heldKey = keyNow; this.candKey = null; this.candTime = 0 }
+      } else {
+        this.candTime = Math.max(0, this.candTime - dt)
+        this.heldKey = {...this.heldKey, corr: heldCorr}
+      }
+    }
 
     this.loudNorm.push(t, aDb)
     this.fluxNorm.push(t, fluxV)
@@ -345,44 +495,78 @@ export class FeatureEngine {
       this.bandsN[b] = clamp01((db - this.bandLo[b]) / span)
     }
 
+    // Onset density: this engine's own detector once it has ~2 s of history; the
+    // caller's value only before that. (The worklet's 2.7 ms band-flux onsets fire on
+    // sustained notes, which made every song look maximally busy.)
+    const density = this.frames > 120 ? ownDensity : onsetDensity
     const key = this.heldKey
+    // Absolute A-weighted level (not the 5 s normalizer): energetic music is louder.
+    const levelN = clamp01((aDb - LEVEL_LO_DB) / (LEVEL_HI_DB - LEVEL_LO_DB))
     const moodVec = {
       loudN,
+      levelN,
       centroidN: centroidToUnit(centroid),
-      onsetN: clamp01(onsetDensity / 5),
-      tempoN: tempoToUnit(bpm),
-      mode: key.mode === 'major' ? 1 : 0,
+      onsetN: clamp01(density / 5),
+      tempoN: tempoToUnit(foldTempo(bpm, density)),
+      // Half the stable (hysteresis) key's mode, half the graded major-vs-minor score:
+      // clear keys get a clear answer, ambiguous relatives drift toward the middle.
+      mode: 0.5 * (key.mode === 'major' ? 1 : 0) + 0.5 * modeScore(this.chroma),
       clarityN: clamp01(key.clarity / 0.18),
       flatness,
       fluxN,
     }
     const mood = linearMood(moodVec)
     this.out = {
-      t, rms, rmsDb, aDb, loudN, fluxN, flux: fluxV, centroid, centroidN: moodVec.centroidN, flatness,
-      bands: this.bandsN, key, valence: mood.valence, arousal: mood.arousal, moodVec,
+      t, rms, rmsDb, aDb, loudN, levelN, fluxN, flux: fluxV, centroid, centroidN: moodVec.centroidN, flatness,
+      bands: this.bandsN, key, onsetDensity: density, valence: mood.valence, arousal: mood.arousal, moodVec,
       live: aDb > -55 || rms > 0.004,
     }
     return this.out
   }
 }
 
-// ---- mood director: features → smoothed, arc-clamped colour + levels -------------------
-/**
- * Target hue on the arc: the key picks the base, minor cools it, valence nudges toward
- * pink (high) or indigo (low), a bright spectrum trims a few degrees cooler. Clamped.
- */
-export function moodTargetHue(key, valence, centroidN) {
-  let hue = keyArcHue(key.tonic)
-  if (key.mode === 'minor') hue -= RECOMMENDED.minorCool
-  hue += (valence - 0.5) * 2 * RECOMMENDED.valenceHueNudge
-  hue -= (centroidN - 0.45) * RECOMMENDED.centroidHueNudge
-  return clampArc(hue)
+// ---- mood director: features → smoothed hue position, colour + levels -----------------
+// Hues are handled as a position u in [0, 1] across the mood range: u = 0 is the cool
+// end (deep electric indigo at the default range), u = 1 the warm end (hot pink). Mood
+// range 1 = Nejc's joyful arc 258°–342°; larger values widen the span symmetrically
+// around 300° up to the full wheel. Everything interpolates in u, never in raw degrees,
+// so a hue can never take the long way round the wheel.
+export const RANGE_CENTER = (ARC_LO + ARC_HI) / 2
+export const RANGE_MAX = 360 / ARC_SPAN
+export const rangeSpan = range => ARC_SPAN * clamp(range ?? 1, 0.25, RANGE_MAX)
+/** Position u (0..1, clamped) → hue in degrees for a mood range (may exceed 360°). */
+export const rangeHue = (u, range = 1) => RANGE_CENTER + (clamp01(u) - 0.5) * rangeSpan(range)
+/** Hue in degrees → position u (0..1, clamped) for a mood range. */
+export const rangeUnit = (h, range = 1) => clamp01((h - RANGE_CENTER) / rangeSpan(range) + 0.5)
+
+// How far the mood moves along the range. Valence (major/minor, clarity, brightness)
+// leads; arousal (level, onsets, tempo, flux) adds energy; the key adds a small
+// signature so two songs in the same mood still differ a little; minor cools.
+export const MOOD_MAP = {
+  valence: 0.62, arousal: 0.38, pivot: 0.5, gain: 1.85, keySpread: 0.07, minorCool: 0.08,
 }
+
+/** Target position u on the mood range for a key, valence and arousal. */
+export function moodTargetUnit(key, valence, arousal) {
+  const m = MOOD_MAP
+  let u = 0.5 + m.gain * (m.valence * valence + m.arousal * arousal - m.pivot)
+  if (key) {
+    u += m.keySpread * Math.sin(2 * Math.PI * fifthsIndex(key.tonic) / 12)
+    if (key.mode === 'minor') u -= m.minorCool
+  }
+  return clamp01(u)
+}
+
+/** Target hue (degrees) for the default range; kept for diagnostics and tests. */
+export function moodTargetHue(key, valence, arousal = 0.5, range = 1) {
+  return rangeHue(moodTargetUnit(key, valence, arousal), range)
+}
+
+const REST_U = rangeUnit(RECOMMENDED.restHue)
 
 export class MoodDirector {
   constructor() {
-    this.keyHue = new Spring(RECOMMENDED.keyOmega)
-    this.hue = new Spring(RECOMMENDED.paletteOmega)
+    this.u = new Spring(RECOMMENDED.paletteOmega)
     this.chroma = new Spring(RECOMMENDED.paletteOmega)
     this.valence = new Spring(RECOMMENDED.paletteOmega)
     this.arousal = new Spring(RECOMMENDED.paletteOmega)
@@ -392,43 +576,45 @@ export class MoodDirector {
     this.idle = 0
     this.key = null
     this.state = {
-      hue: RECOMMENDED.restHue, chroma: lerp(RECOMMENDED.chromaLo, RECOMMENDED.chromaHi, RECOMMENDED.restArousal),
+      u: REST_U, hue: RECOMMENDED.restHue, range: 1,
+      chroma: lerp(RECOMMENDED.chromaLo, RECOMMENDED.chromaHi, RECOMMENDED.restArousal),
       valence: RECOMMENDED.restValence, arousal: RECOMMENDED.restArousal,
-      level: 0, bands: [0.5, 0.5, 0.5], live: 0, key: null, targetHue: RECOMMENDED.restHue,
+      level: 0, bands: [0.5, 0.5, 0.5], live: 0, key: null, targetU: REST_U, targetHue: RECOMMENDED.restHue,
     }
   }
 
   /**
    * feat: FeatureEngine output or null (silent). opts.drive: 0..1 smoothed liveness from
    * the audio engine; opts.amount: how far music may move the palette (0 = rest palette);
-   * opts.speed: palette spring speed; opts.drift: idle wander along the arc.
+   * opts.speed: palette spring speed; opts.drift: idle wander; opts.range: mood range
+   * (1 = joyful arc 258°–342°).
    */
-  step(feat, dt, {drive = 0, amount = 1, speed = 1, drift = 0.22} = {}) {
+  step(feat, dt, {drive = 0, amount = 1, speed = 1, drift = 0.22, range = 1} = {}) {
     dt = clamp(dt, 0, 0.5)
     const sp = clamp(speed, 0.1, 4)
-    this.keyHue.omega = RECOMMENDED.keyOmega * sp
-    this.hue.omega = this.chroma.omega = this.valence.omega = this.arousal.omega = RECOMMENDED.paletteOmega * sp
+    this.u.omega = RECOMMENDED.hueOmega * sp
+    this.chroma.omega = this.valence.omega = this.arousal.omega = RECOMMENDED.paletteOmega * sp
     const liveTarget = feat && feat.live ? clamp01(drive) : 0
-    this.live += (liveTarget - this.live) * (1 - Math.exp(-dt / (liveTarget > this.live ? 0.6 : 1.4)))
+    this.live += (liveTarget - this.live) * (1 - Math.exp(-dt / (liveTarget > this.live ? 0.5 : 1.4)))
     const w = this.live * clamp01(amount)
 
-    // Idle wander: a slow ping-pong along the arc around the rest hue (never wraps).
+    // Idle wander: a slow ping-pong around the rest position (never wraps).
     this.idle += dt * 0.05 * (0.25 + clamp(drift, 0, 2))
-    const restHue = clampArc(RECOMMENDED.restHue + 24 * Math.sin(this.idle))
+    const restU = clamp01(REST_U + 0.28 * Math.sin(this.idle))
 
-    let val = RECOMMENDED.restValence, aro = RECOMMENDED.restArousal, musicHue = restHue
+    let val = RECOMMENDED.restValence, aro = RECOMMENDED.restArousal
     if (feat) {
       if (feat.key) this.key = feat.key
-      const kh = this.keyHue.step(moodTargetHue(this.key || feat.key, 0.5, 0.45), dt)
-      const nudge = (feat.valence - 0.5) * 2 * RECOMMENDED.valenceHueNudge - (feat.centroidN - 0.45) * RECOMMENDED.centroidHueNudge
-      musicHue = clampArc(kh + nudge)
       val = feat.valence
       aro = feat.arousal
     }
-    const targetHue = clampArc(lerp(restHue, musicHue, w))
+    // Valence/arousal are sprung first, so the hue follows the smoothed mood (no
+    // frame-to-frame jitter from a single noisy spectrum).
     const valence = clamp01(this.valence.step(lerp(RECOMMENDED.restValence, val, w), dt))
     const arousal = clamp01(this.arousal.step(lerp(RECOMMENDED.restArousal, aro, w), dt))
-    const hue = clampArc(this.hue.step(targetHue, dt))
+    const musicU = feat ? moodTargetUnit(this.key, valence, arousal) : restU
+    const targetU = clamp01(lerp(restU, musicU, w))
+    const u = clamp01(this.u.step(targetU, dt))
     const chroma = clamp(this.chroma.step(lerp(RECOMMENDED.chromaLo, RECOMMENDED.chromaHi, arousal), dt), RECOMMENDED.chromaLo * 0.9, RECOMMENDED.chromaHi)
 
     // Continuous loudness envelope (attack 30 ms, release 280 ms). No gate.
@@ -438,8 +624,10 @@ export class MoodDirector {
     const bands = groups.map((g, i) => this.bandEnv[i].step(lerp(0.5, g, this.live), dt))
 
     const s = this.state
-    s.hue = hue; s.chroma = chroma; s.valence = valence; s.arousal = arousal
-    s.level = level; s.bands = bands; s.live = this.live; s.key = this.key; s.targetHue = targetHue
+    s.u = u; s.range = clamp(range, 0.25, RANGE_MAX); s.hue = rangeHue(u, s.range)
+    s.chroma = chroma; s.valence = valence; s.arousal = arousal
+    s.level = level; s.bands = bands; s.live = this.live; s.key = this.key
+    s.targetU = targetU; s.targetHue = rangeHue(targetU, s.range)
     return s
   }
 }
@@ -486,34 +674,37 @@ export function rgbHue(rgb) {
   return {hue: hdeg < 0 ? hdeg + 360 : hdeg, chroma: Math.hypot(a, b)}
 }
 
-// The six shader colour roles, as offsets along the arc from the mood hue. Folding (not
-// wrapping) keeps every role on the arc; indigo sits a little darker than pink, as it
-// does in nature, so neither end clips.
+// The six shader colour roles, as offsets (in u) from the mood position. The spread is
+// deliberately narrow: the whole palette moves with the mood, so calm passages are
+// truly indigo and bright ones truly pink. (A ±0.5 spread put indigo and pink in every
+// palette, and additive light mixed them back to purple whatever the music.) Folding
+// (not wrapping) keeps every role inside the range; indigo sits a little darker than
+// pink, as it does in nature, so neither end clips.
 const ROLE_OFFSETS = [
-  {du: -0.26, L: 0.00, c: 1.00},   // topA   primary
-  {du: +0.18, L: +0.03, c: 1.05},  // topB   primary, warm side
-  {du: -0.50, L: -0.04, c: 1.00},  // botA   deep indigo side
-  {du: +0.36, L: +0.02, c: 1.00},  // botB
-  {du: -0.10, L: -0.02, c: 0.95},  // inA    inner layers
-  {du: +0.52, L: +0.06, c: 1.10},  // via / accent, hot pink side
+  {du: -0.08, L: 0.00, c: 1.00},   // topA   primary
+  {du: +0.07, L: +0.03, c: 1.05},  // topB   primary, warm side
+  {du: -0.15, L: -0.04, c: 1.00},  // botA   cool side
+  {du: +0.13, L: +0.02, c: 1.00},  // botB
+  {du: -0.03, L: -0.02, c: 0.95},  // inA    inner layers
+  {du: +0.17, L: +0.06, c: 1.10},  // via / accent, warm side
 ]
 
-/** Six role colours (sRGB 0..1) on the joyful arc around `hue`. */
-export function moodColors(hue, chroma, arousal = 0.32, out = null) {
-  const u = arcUnit(hue)
+/** Six role colours (sRGB 0..1) around `hue` on the mood range (1 = joyful arc). */
+export function moodColors(hue, chroma, arousal = 0.32, out = null, range = 1) {
+  const u = rangeUnit(hue, range)
   const res = out || ROLE_OFFSETS.map(() => [0, 0, 0])
   for (let i = 0; i < ROLE_OFFSETS.length; i++) {
     const r = ROLE_OFFSETS[i]
     const ui = foldUnit(u + r.du)
     const L = 0.60 + 0.12 * ui + r.L + 0.04 * arousal
-    const rgb = oklchToRgbF(clamp(L, 0.45, 0.86), chroma * r.c, arcHue(ui))
+    const rgb = oklchToRgbF(clamp(L, 0.45, 0.86), chroma * r.c, rangeHue(ui, range))
     res[i][0] = rgb[0]; res[i][1] = rgb[1]; res[i][2] = rgb[2]
   }
   return res
 }
 
-/** One extra colour at an arc offset (trail tint, fringe ends). */
-export function arcColor(hue, du, chroma, L = 0.68) {
-  const ui = foldUnit(arcUnit(hue) + du)
-  return oklchToRgbF(L, chroma, arcHue(ui))
+/** One extra colour at an offset (in u) from `hue` (trail tint, fringe ends). */
+export function arcColor(hue, du, chroma, L = 0.68, range = 1) {
+  const ui = foldUnit(rangeUnit(hue, range) + du)
+  return oklchToRgbF(L, chroma, rangeHue(ui, range))
 }

@@ -15,7 +15,7 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
    - Voron 2.4r2 full assembly (GPL-3.0), `public/data/mech-voron.bin`
    - NeoRacer full vehicle (CERN-OHL-S-2.0), `public/data/mech-neoracer.bin`
    Copies alternate left and right of the flight lane, so the camera glides past them. Each copy turns slowly on a turntable and cycles between assembled and exploded, part by part. Beat glints light whole parts. The loader rebuilds parts and continuous edges from the baked segments, then keeps the most important whole edges first, so a shorter prefix gives a clean far LOD. Knobs: copy spacing, lane width, edge density, explode, turntable.
-3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A cursor moves between the live cells and a progress strip shows the recalc.
+3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A progress strip shows the recalc.
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
 
@@ -25,7 +25,7 @@ The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser
 
 - **Loudness**: an A-weighted level, normalised against the last 5 s, drives a continuous brightness envelope (attack 30 ms, release 280 ms). *Music brightness* scales it smoothly. In silence it is exactly neutral.
 - **Bands**: 8 log bands, grouped into low, mid and high, weight the line roles a little (*Band react*).
-- **Mood**: key (Krumhansl–Kessler), valence and arousal set a hue on the joyful **indigo-to-pink arc, 258°–342° in OKLCH**. Keys are laid out along the arc by the circle of fifths, minor keys sit a little cooler, and critically damped springs move the hue without overshoot. Every colour path stays on the arc: the six role colours, the trail tint, the colour fringe, and the blends between them. With no music the palette rests at a violet hue (302°) and drifts slowly.
+- **Mood**: valence and arousal set a position across the joyful **indigo-to-pink arc, 258°–342° in OKLCH**. Valence comes mostly from major vs minor, arousal from level, onset density, flux and tempo. Calm or minor music sits at deep electric indigo, and bright, energetic major music at hot pink. The key (Krumhansl–Kessler on a chroma with harmonic suppression, about 12 s of memory, and hysteresis) adds a small per-key offset. Critically damped springs move the palette across the arc in about 3–4 s, with no overshoot and no flicker. The six role colours, the trail tint and the fringe stay close to the mood hue, so the whole picture shifts colour. Everything stays on the arc unless *Mood range* is raised. With no music the palette rests at a violet hue (302°) and drifts slowly.
 
 The *Mood* theme (the default) uses the engine. The other themes are fixed palettes, and their trails and fringe use the palette's own colours.
 
@@ -42,19 +42,21 @@ Press `P` or open `?dev=1`.
 
 The top of the panel shows the source, BPM, frame rate, and a live mood readout: key, valence and arousal, the arc hue, the six current colours, and the loudness and band meters.
 
-- **Vis type**: PCB (with layer toggles), Mechanical, and Tables. The active world is expanded.
+- **Vis type**: PCB (with layer toggles), Mechanical, and Tables. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
   - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
-  - *Mood*: mood colours (how far music moves the palette), mood speed, idle drift, colour phase.
+  - *Mood*: mood colours (how far music moves the palette), mood range (84° = the indigo-to-pink arc, up to the full 360° wheel), mood speed, idle drift, colour phase.
 - **General**
   - *Flight*: speed, field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
 
-Saved settings and presets are migrated when they load (config v6):
+Saved settings and presets are migrated when they load (config v7):
 
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
 - A changed *Intensity* is folded into exposure.
 - The old Neon default becomes Mood.
+- The old *Via tunnels* default (1.0, width only) becomes the new 0.40 brightness default. Other values are scaled by 0.4.
+- The Tables cursor-speed knob is gone, along with the cursor.
 - Keys with no new home are dropped.
 
 Presets from v2 JSON still load.

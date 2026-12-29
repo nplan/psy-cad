@@ -217,9 +217,10 @@ function update(dt, audioDt = dt) {
   // never wraps), continuous loudness level, 3 band groups. Colour and light only.
   const mood = S.mood = moodDirector.step(raw.feat || null, dt, {
     drive: gain01 > 0 ? clamp(raw.drive, 0, 1) : 0,
-    amount: cfg.moodAmount ?? 0.85,
+    amount: cfg.moodAmount ?? 1,
     speed: cfg.moodSpeed ?? 1,
     drift: cfg.hueDrift ?? 0.22,
+    range: cfg.moodRange ?? 1,
   })
   // Band react: per-role line weight around 1 (exactly 1 in silence, about ±20% at 1.0).
   const br = clamp(cfg.bandReact ?? 1, 0, 2) * Math.min(1, gain01)
@@ -282,15 +283,16 @@ function render(a) {
   const bright = clamp(cfg.musicBright ?? 0.7, 0, 1.5)
   const loudPush = bright * 0.4 * (mood.level - 0.4 * mood.live) * Math.min(1, clamp(cfg.audioGain, 0, 1.5))
   const intensity = 0.92 * (1 + loudPush)
-  const moodAmt = clamp(cfg.moodAmount ?? 0.85, 0, 1)
+  const moodAmt = clamp(cfg.moodAmount ?? 1, 0, 1)
 
   let colors, trailTint, fringeA, fringeB
   if (pal.mood) {
-    S.moodCols = moodColors(mood.hue, mood.chroma, mood.arousal, S.moodCols)
+    // Everything follows the mood position on the chosen range (1 = joyful arc).
+    S.moodCols = moodColors(mood.hue, mood.chroma, mood.arousal, S.moodCols, mood.range)
     colors = S.moodCols
-    trailTint = arcColor(mood.hue, 0.25, mood.chroma)
-    fringeA = arcColor(mood.hue, -0.6, mood.chroma, 0.62)
-    fringeB = arcColor(mood.hue, 0.6, mood.chroma, 0.74)
+    trailTint = arcColor(mood.hue, 0.1, mood.chroma, 0.68, mood.range)
+    fringeA = arcColor(mood.hue, -0.3, mood.chroma, 0.62, mood.range)
+    fringeB = arcColor(mood.hue, 0.3, mood.chroma, 0.74, mood.range)
     if ((++accentTick % 20) === 0) setAccent(cssRgb(colors[1]), cssRgb(colors[3]))
   } else {
     colors = [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]

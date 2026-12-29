@@ -38,7 +38,7 @@ export function mountPanel({
     <div class="p-meters" id="pMeters">
       <div class="p-m-top"><span id="pmSrc">OFF</span><span id="pmBpm">— BPM</span></div>
       <div class="p-m-top p-m-perf" title="Frame rate · display refresh · render scale · render size"><span id="pmFps">— FPS</span><span id="pmRes">—</span></div>
-      <div class="p-m-top p-m-mood" title="Mood engine: estimated key · valence / arousal · hue on the 258°–342° arc"><span id="pmKey">— key</span><span id="pmVA">V — · A —</span><span id="pmHue">—°</span></div>
+      <div class="p-m-top p-m-mood" title="Mood engine: estimated key · valence / arousal · hue on the mood range (default arc 258°–342°)"><span id="pmKey">— key</span><span id="pmVA">V — · A —</span><span id="pmHue">—°</span></div>
       <div class="p-swatch" id="pmSwatch" title="Current role colours"><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div class="p-bars" title="Loudness level and the three band groups that weight the line roles">
         <label><span>LV</span><i><b id="pmLevel"></b></i></label>
@@ -399,7 +399,7 @@ export function mountPanel({
     const k = mood.key
     $('pmKey').textContent = k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting'
     $('pmVA').textContent = `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`
-    $('pmHue').textContent = `${Math.round(mood.hue)}°`
+    $('pmHue').textContent = `${Math.round(((mood.hue % 360) + 360) % 360)}°`
     pct($('pmLevel'), mood.level)
     pct($('pmLo'), mood.bands[0]); pct($('pmMi'), mood.bands[1]); pct($('pmHi'), mood.bands[2])
     const cols = window.__viz && window.__viz.mood ? (window.__viz.mood() || {}).colors : null

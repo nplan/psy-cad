@@ -126,6 +126,9 @@ uniform float uZOrigin;
 // Per-band line weight (low, mid, high), smoothed and normalized on the CPU: about
 // ±20% around 1, exactly 1 in silence. Brightness only, never geometry.
 uniform vec3 uBands;
+// Per-draw brightness multiplier (1 by default). Lets a world dim one layer set, e.g.
+// the PCB via tunnels, without touching its geometry or the shared colours.
+uniform float uAlphaMul;
 float h11(float x){ return fract(sin(x * 127.1 + 311.7) * 43758.5453123); }
 float bandGain(float role) {
   if (role < 0.5) return uBands.y;              // primary lines: mids
@@ -268,7 +271,7 @@ void main() {
   vCross = aCorner.y * (haloPx / max(0.5, corePx));
   vAlong = aCorner.x;
   vGlowMix = uGlow;
-  vAlpha = aSize.y * fog * nearFade * clamp(corePx / 1.15, 0.35, 1.0);
+  vAlpha = aSize.y * fog * nearFade * clamp(corePx / 1.15, 0.35, 1.0) * uAlphaMul;
 }
 `
 
@@ -354,7 +357,7 @@ void main() {
   vUV = aUnit * 1.15;
   vShape = iMeta.x;
   vColor = baseCol * (0.78 + accent * 0.9) * bandGain(iMeta.y);
-  vAlpha = iMeta.w * fog * nearFade;
+  vAlpha = iMeta.w * fog * nearFade * uAlphaMul;
   vGlow = uGlow;
 }
 `
@@ -746,6 +749,7 @@ export class Fly3DContext {
     if (u.uPulseCap) gl.uniform1f(u.uPulseCap, frame.pulseCap)
     if (u.uZOrigin) gl.uniform1f(u.uZOrigin, frame.zOrigin || 0)
     if (u.uExplode) gl.uniform1f(u.uExplode, 0)
+    if (u.uAlphaMul) gl.uniform1f(u.uAlphaMul, 1)
     if (u.uBands) { const b = frame.bands || ONE3; gl.uniform3f(u.uBands, b[0], b[1], b[2]) }
     const c = frame.colors
     if (u.uC0) gl.uniform3fv(u.uC0, c[0])
