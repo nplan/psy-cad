@@ -1,0 +1,449 @@
+#!/usr/bin/env node
+// Deterministic visual inspection: steps the real page at a fixed 60 Hz with injected audio,
+// and writes an annotated contact sheet (PNG) plus metrics.json. See --help and README.md.
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {createRequire} from 'node:module'
+import {ALL_KNOBS, PALETTES, canonicalSampleId} from '../src/config.js'
+import {styleEvents, clubEvents, renderEvents} from './test-synth.mjs'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const SIM_HZ = 60
+const SR = 48000
+const WORLDS = ['wren-v', 'mech-fenrir', 'mech-drawing', 'tables-sdf', 'code']
+const PARAM_ALIASES = {viaGlow: 'flyVias'}
+
+const HELP = `Psy-CAD visual inspection: deterministic frames + music reactivity, no wall clock.
+
+Usage: node tools/inspect.mjs [options]
+
+  --world <id>            wren-v|pcb (default), mech-fenrir|mechanical, mech-drawing|drawing,
+                          tables-sdf|tables, code
+  --audio <spec>          silence (default)
+                          synthetic:bpm=128,key=A,mode=minor,energy=0.75[,structure=steady|club]
+                            club = groove -> breakdown -> build -> drop, scaled to --seconds
+                          path to an audio file (.wav .mp3 .ogg ...), looped if short
+  --compare <A> <B>       two audio specs on the same world and timeline, side by side
+                          (same as --audioA <A> --audioB <B>)
+  --seconds <n>           length of the run (default 6)
+  --fps <n>               captured frames per second, up to ${SIM_HZ} (default 2)
+  --size <WxH>            render size (default 1280x720)
+  --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=)
+  --out <dir>             output folder (default shots/inspect-<timestamp>)
+  --help
+
+Writes contact-sheet.png (compare.png with --compare) and metrics.json.
+Exits 1 on WebGL errors, uncaught page errors, or a camera that reacts to music; 2 on bad usage.
+Key detection needs several seconds of music: use --seconds 12 or more to judge key and mode.
+
+Examples:
+  node tools/inspect.mjs --world drawing --audio synthetic:bpm=120,key=D,mode=major,energy=0.6
+  node tools/inspect.mjs --audio synthetic:bpm=128,key=A,mode=minor,energy=0.9,structure=club --seconds 24 --fps 1
+  node tools/inspect.mjs --compare synthetic:bpm=92,key=A,mode=minor,energy=0.2 synthetic:bpm=128,key=C,mode=major,energy=0.9
+  node tools/inspect.mjs --world code --audio ~/Music/track.mp3 --param moodRange=2 --param viaGlow=0.4`
+
+class UsageError extends Error {}
+const bad = msg => { throw new UsageError(msg) }
+
+// ---- command line ----------------------------------------------------------------------
+function parseArgs(argv) {
+  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', out: null, params: []}
+  for (let i = 0; i < argv.length; i++) {
+    const eq = argv[i].startsWith('--') ? argv[i].indexOf('=') : -1
+    const flag = eq > 0 ? argv[i].slice(0, eq) : argv[i]
+    let inline = eq > 0 ? argv[i].slice(eq + 1) : null
+    const next = () => {
+      if (inline !== null) { const v = inline; inline = null; return v }
+      const v = argv[++i]
+      if (v === undefined || v.startsWith('--')) bad(`${flag} needs a value`)
+      return v
+    }
+    if (flag === '--help' || flag === '-h') o.help = true
+    else if (flag === '--world') o.world = next()
+    else if (flag === '--audio') o.audio = next()
+    else if (flag === '--audioA') o.a = next()
+    else if (flag === '--audioB') o.b = next()
+    else if (flag === '--compare') { o.a = next(); o.b = next() }
+    else if (flag === '--seconds') o.seconds = Number(next())
+    else if (flag === '--fps') o.fps = Number(next())
+    else if (flag === '--size') o.size = next()
+    else if (flag === '--out') o.out = next()
+    else if (flag === '--param') o.params.push(next())
+    else bad(`Unknown option: ${argv[i]}`)
+  }
+  if (o.help) return o
+  const alias = {pcb: 'wren-v', wren: 'wren-v', pcb3d: 'wren-v', tables: 'tables-sdf', sheet: 'tables-sdf'}
+  const w = o.world.trim().toLowerCase()
+  const world = alias[w] || canonicalSampleId(w)
+  if (!WORLDS.includes(world)) bad(`Unknown world "${o.world}". Use one of: ${WORLDS.join(', ')}`)
+  if (!(o.seconds > 0)) bad('--seconds must be a positive number')
+  if (!(o.fps > 0 && o.fps <= SIM_HZ)) bad(`--fps must be above 0 and at most ${SIM_HZ}`)
+  const m = /^(\d+)x(\d+)$/i.exec(o.size)
+  if (!m || +m[1] < 64 || +m[2] < 64) bad('--size must look like 1280x720')
+  if (!!o.a !== !!o.b) bad('Comparing needs two specs: --compare <A> <B>, or both --audioA and --audioB')
+  if (o.a && o.audio) bad('Use either --audio or --compare, not both')
+  const frames = Math.floor(o.seconds * o.fps + 1e-6)
+  if (frames < 1) bad('--seconds x --fps gives no frames')
+  if (frames > 400) bad(`${frames} frames is too many for one sheet (limit 400)`)
+  // Knobs go in as URL parameters, so they apply before the world is built.
+  const params = {}
+  for (const p of o.params) {
+    const at = p.indexOf('=')
+    if (at < 1) bad(`--param needs key=value, got "${p}"`)
+    const name = p.slice(0, at), key = PARAM_ALIASES[name] || name, val = p.slice(at + 1)
+    if (key === 'palette') {
+      if (!PALETTES[val]) bad(`Unknown palette "${val}". Use one of: ${Object.keys(PALETTES).join(', ')}`)
+      params.palette = val
+      continue
+    }
+    const knob = ALL_KNOBS.find(k => k.key === key)
+    if (!knob) bad(`Unknown parameter "${name}". Available: ${ALL_KNOBS.map(k => k.key).join(', ')}, palette`)
+    if (val.trim() === '' || !Number.isFinite(Number(val))) bad(`--param ${name} needs a number`)
+    if (+val < knob.min || +val > knob.max) bad(`--param ${name} must be between ${knob.min} and ${knob.max}`)
+    params[key] = Number(val)
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  return {
+    world, params, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
+    out: path.resolve(o.out || path.join(ROOT, 'shots', `inspect-${stamp}`)),
+    captureSteps: Array.from({length: frames}, (_, i) => Math.round((i + 1) * SIM_HZ / o.fps)),
+    specs: (o.a ? [o.a, o.b] : [o.audio || 'silence']).map(s => parseAudio(s, o.seconds)),
+  }
+}
+
+const PITCH = {C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11}
+
+/** spec → {spec, kind, sections, pcm (Float32Array) | file} */
+function parseAudio(spec, seconds) {
+  if (spec === 'silence') return {spec, kind: 'silence', sections: []}
+  if (spec === 'synthetic' || spec.startsWith('synthetic:')) {
+    const o = {bpm: 120, key: 'A', mode: 'minor', energy: 0.5, structure: 'steady'}
+    for (const part of spec.slice('synthetic:'.length).split(',').filter(Boolean)) {
+      const [k, v, extra] = part.split('=').map(s => s.trim())
+      if (!(k in o) || !v || extra !== undefined) bad(`Bad synthetic audio setting "${part}". Use ${Object.keys(o).join(', ')}`)
+      o[k] = typeof o[k] === 'number' ? Number(v) : v
+    }
+    const m = /^([A-Ga-g])([#b]?)$/.exec(o.key)
+    if (!m) bad(`Bad key "${o.key}". Use a note such as A, F# or Bb`)
+    if (!(o.bpm >= 40 && o.bpm <= 220)) bad('bpm must be 40 to 220')
+    if (!(o.energy >= 0 && o.energy <= 1)) bad('energy must be 0 to 1')
+    if (!['major', 'minor'].includes(o.mode)) bad('mode must be major or minor')
+    if (!['steady', 'club'].includes(o.structure)) bad('structure must be steady or club')
+    const tonic = (PITCH[m[1].toUpperCase()] + (m[2] === '#' ? 1 : m[2] === 'b' ? 11 : 0)) % 12
+    const style = {tonic, mode: o.mode, bpm: o.bpm, energy: o.energy, seconds}
+    const {events, sections} = o.structure === 'club' ? clubEvents(style) : {events: styleEvents(style), sections: []}
+    const {samples} = renderEvents(events, SR, seconds)
+    return {spec, kind: 'synthetic', settings: o, sections, pcm: samples.map(x => Math.max(-1, Math.min(1, x)))}
+  }
+  const file = path.resolve(spec.replace(/^~(?=\/)/, process.env.HOME || '~'))
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) bad(`Audio must be silence, synthetic:..., or an existing file. Not found: ${spec}`)
+  return {spec, kind: 'file', sections: [], file}
+}
+
+// ---- local server ----------------------------------------------------------------------
+const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml'}
+
+/** Serves the repo on loopback, public/data/ also as /data/ (like production), and the audio. */
+async function serve(specs) {
+  const server = http.createServer((req, res) => {
+    const send = (code, body, type = 'text/plain') => { res.writeHead(code, {'content-type': type, 'cache-control': 'no-store'}); res.end(body) }
+    try {
+      let p = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
+      const audio = /^\/__audio\/(\d)$/.exec(p)
+      if (audio) {
+        const s = specs[+audio[1]]
+        return send(200, s.pcm ? Buffer.from(s.pcm.buffer, s.pcm.byteOffset, s.pcm.byteLength) : fs.readFileSync(s.file), 'application/octet-stream')
+      }
+      if (p === '/__blank') return send(200, '<!doctype html><title>sheet</title>', MIME['.html'])
+      if (p === '/') p = '/index.html'
+      if (p.startsWith('/data/')) p = '/public' + p
+      const file = path.join(ROOT, p)
+      if (!file.startsWith(ROOT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(404, 'Not found')
+      send(200, fs.readFileSync(file), MIME[path.extname(file)] || 'application/octet-stream')
+    } catch (e) { send(500, String(e.message)) }
+  })
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', ok) })
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    close: () => new Promise(ok => { server.close(ok); server.closeAllConnections() }),
+  }
+}
+
+async function launch() {
+  const {chromium} = createRequire(path.join(ROOT, 'tools', 'package.json'))('playwright-core')
+  const args = ['--enable-gpu', '--ignore-gpu-blocklist', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])]
+  try { return await chromium.launch({channel: 'chrome', headless: true, args}) } catch (first) {
+    try { return await chromium.launch({headless: true, args}) } catch {
+      throw new Error(`Could not start Chrome or Playwright Chromium: ${first.message}`)
+    }
+  }
+}
+
+// ---- one run ---------------------------------------------------------------------------
+async function run(browser, origin, opt, index, tileW) {
+  const spec = opt.specs[index]
+  const consoleErrors = [], webglErrors = [], pageErrors = []
+  const context = await browser.newContext({viewport: {width: opt.width, height: opt.height}, deviceScaleFactor: 1})
+  try {
+    // The app has one cosmetic Math.random(); seed it so runs repeat exactly.
+    await context.addInitScript(() => {
+      let s = 0x2f6e2b1
+      Math.random = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }
+    })
+    const page = await context.newPage()
+    page.on('pageerror', e => pageErrors.push(String(e)))
+    page.on('console', m => {
+      const text = m.text()
+      if (/webgl|GL_INVALID|GL ERROR/i.test(text) && ['error', 'warning'].includes(m.type()) && !/GL_CLOSE_PATH_NV|performance/i.test(text)) webglErrors.push(text)
+      else if (m.type() === 'error') consoleErrors.push(text)
+    })
+    const q = new URLSearchParams({capture: '1', reset: '1', ui: '0', world: opt.world, ...opt.params})
+    await page.goto(`${origin}/index.html?${q}`)
+    try {
+      await page.waitForFunction(() => window.__viz && window.__viz.ready, null, {timeout: 45000})
+    } catch {
+      const msg = await page.evaluate(() => (document.getElementById('loader') || {}).textContent || '')
+      throw new Error(`The page did not become ready. ${msg} ${[...pageErrors, ...consoleErrors, ...webglErrors].join(' | ')}`)
+    }
+    const info = await page.evaluate(async ({kind, index, sr}) => {
+      const v = window.__viz, I = v.inspect
+      if (!I) return {error: 'index.html has no inspection hook. Run: node src/build.mjs'}
+      if (kind === 'silence') I.setSilence()
+      else {
+        const buf = await (await fetch(`/__audio/${index}`)).arrayBuffer()
+        if (kind === 'synthetic') I.setAudio(new Float32Array(buf), sr)
+        else {
+          let a
+          try { a = await new OfflineAudioContext(1, 1, sr).decodeAudioData(buf) } catch (e) { return {error: `Could not decode the audio file: ${e.message}`} }
+          const L = a.getChannelData(0), R = a.numberOfChannels > 1 ? a.getChannelData(1) : L
+          I.setAudio(L.map((x, i) => 0.5 * (x + R[i])), sr)
+        }
+      }
+      const c = document.getElementById('c'), dbg = c.getContext('webgl2').getExtension('WEBGL_debug_renderer_info')
+      // Same hue maths as the mood engine, so image hue and mood hue share one scale.
+      window.__rgbHue = (await import('/src/features.js')).rgbHue
+      return {
+        board: v.board() && v.board().id, config: v.serialize(), size: [c.width, c.height],
+        renderer: dbg ? c.getContext('webgl2').getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null,
+      }
+    }, {kind: spec.kind, index, sr: SR})
+    if (info.error) throw new Error(info.error)
+    if (info.board !== opt.world) throw new Error(`World ${opt.world} did not load (got ${info.board}). ${consoleErrors.join(' | ')}`)
+
+    const frames = [], tiles = []
+    let done = 0
+    for (const step of opt.captureSteps) {
+      const r = await page.evaluate(captureFrame, {n: step - done, tileW})
+      done = step
+      for (const e of r.gl) webglErrors.push(`t=${r.frame.t.toFixed(2)}s ${e}`)
+      const section = spec.sections.find(s => r.frame.t <= s.t1 + 1e-6)
+      if (section) r.frame.section = section.name
+      frames.push(r.frame)
+      tiles.push(r.tile)
+    }
+    const end = await page.evaluate(() => ({trace: window.__viz.inspect.trace(), errors: window.__viz.errors}))
+    for (const e of end.errors) if (!pageErrors.some(p => p.includes(e))) pageErrors.push(e)
+    return {info, frames, tiles, trace: end.trace, consoleErrors, webglErrors, pageErrors}
+  } finally { await context.close() }
+}
+
+/** Runs in the page: step the simulation, then measure and shrink the canvas. */
+function captureFrame({n, tileW}) {
+  const src = document.getElementById('c'), gl = src.getContext('webgl2'), W = src.width, H = src.height
+  const t0 = performance.now()
+  const frame = window.__viz.inspect.step(n)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))   // wait for the GPU
+  frame.fps = n * 1000 / Math.max(0.01, performance.now() - t0)
+
+  const errs = []
+  if (gl.isContextLost()) errs.push('CONTEXT_LOST')
+  for (let i = 0, e; i < 8 && (e = gl.getError()); i++) errs.push({1280: 'INVALID_ENUM', 1281: 'INVALID_VALUE', 1282: 'INVALID_OPERATION', 1285: 'OUT_OF_MEMORY', 1286: 'INVALID_FRAMEBUFFER_OPERATION', 37442: 'CONTEXT_LOST'}[e] || `0x${e.toString(16)}`)
+
+  const full = window.__full || (window.__full = new OffscreenCanvas(W, H))
+  const g = full.getContext('2d', {willReadFrequently: true})
+  g.drawImage(src, 0, 0)
+  const px = g.getImageData(0, 0, W, H).data
+  let luma = 0
+  const fine = new Float64Array(72)
+  for (let i = 0; i < px.length; i += 4) {
+    const R = px[i], G = px[i + 1], B = px[i + 2]
+    luma += 0.2126 * R + 0.7152 * G + 0.0722 * B
+    // Every 4th pixel is plenty for hue; near-black and near-grey pixels have no real hue.
+    if ((i & 12) === 0 && Math.max(R, G, B) - Math.min(R, G, B) > 20) {
+      const c = window.__rgbHue([R / 255, G / 255, B / 255])
+      fine[Math.floor(c.hue / 5) % 72] += c.chroma
+    }
+  }
+  const total = fine.reduce((a, b) => a + b, 0)
+  frame.meanLuma = luma / (px.length / 4) / 255
+  frame.hueHistogram = Array.from({length: 12}, (_, b) => total ? fine.slice(b * 6, b * 6 + 6).reduce((a, x) => a + x, 0) / total : 0)
+  let best = 0, bestV = -1
+  for (let i = 0; i < 72; i++) {
+    const v = fine[(i + 71) % 72] + 2 * fine[i] + fine[(i + 1) % 72]
+    if (v > bestV) { bestV = v; best = i }
+  }
+  frame.dominantHue = total ? best * 5 + 2.5 : null
+
+  const tile = document.createElement('canvas')
+  tile.width = tileW; tile.height = Math.round(tileW * H / W)
+  const tg = tile.getContext('2d')
+  tg.imageSmoothingQuality = 'high'
+  tg.drawImage(full, 0, 0, tile.width, tile.height)
+  return {frame, gl: errs, tile: tile.toDataURL('image/png')}
+}
+
+// ---- contact sheet ---------------------------------------------------------------------
+function layout(opt) {
+  const n = opt.captureSteps.length, compare = opt.specs.length === 2
+  // Compare mode keeps each A|B pair together; a row holds one or more pairs.
+  const groups = compare ? (n <= 4 ? 1 : n <= 16 ? 2 : 3) : Math.min(n, n <= 4 ? 2 : n <= 12 ? 3 : n <= 24 ? 4 : 6)
+  const per = compare ? 2 : 1, cols = groups * per, rows = Math.ceil(n / groups)
+  const gap = 8, BAR = 46, head = 40 + 26 * opt.specs.length
+  let tileW = Math.min(opt.width, cols <= 2 ? 800 : cols <= 4 ? 640 : 480)
+  // Canvas limits: keep the sheet under 16000 px tall.
+  const aspect = opt.height / opt.width
+  tileW = Math.max(160, Math.min(tileW, Math.floor((15500 / rows - BAR - gap) / aspect)))
+  return {cols, rows, groups, per, gap, BAR, head, tileW, tileH: Math.round(tileW * aspect)}
+}
+
+/** Runs in a blank page: draw all tiles with their labels on one 2D canvas. */
+async function drawSheet({L, title, specs, runs}) {
+  const {cols, rows, groups, per, gap, BAR, head, tileW, tileH} = L
+  const groupGap = per > 1 ? 14 : 0
+  const cv = document.createElement('canvas')
+  cv.width = Math.max(720, gap + cols * (tileW + gap) + (groups - 1) * groupGap)
+  cv.height = head + rows * (tileH + BAR + gap)
+  const g = cv.getContext('2d')
+  const TAGS = ['#ffd166', '#5ee6ff']
+  const font = (px, w = 500) => { g.font = `${w} ${px}px ui-monospace, Menlo, Consolas, monospace` }
+  const text = (s, x, y, max, color) => { g.fillStyle = color; g.fillText(s, x, y, max) }
+  g.fillStyle = '#17181d'; g.fillRect(0, 0, cv.width, cv.height)
+  g.textBaseline = 'middle'
+  font(17, 700); text(title, gap + 2, 20, cv.width - 2 * gap, '#ffffff')
+  font(15); specs.forEach((s, i) => text(per > 1 ? `${'AB'[i]}  ${s}` : `audio  ${s}`, gap + 2, 46 + i * 26, cv.width - 2 * gap, per > 1 ? TAGS[i] : '#c9ccd6'))
+
+  const pad = 8, fs = Math.max(9, Math.min(14, tileW / 38))
+  for (let r = 0; r < runs.length; r++) for (let i = 0; i < runs[r].frames.length; i++) {
+    const f = runs[r].frames[i], group = i % groups
+    const x = gap + (group * per + r) * (tileW + gap) + group * groupGap
+    const y = head + Math.floor(i / groups) * (tileH + BAR + gap)
+    const img = new Image()
+    img.src = runs[r].tiles[i]
+    await img.decode()
+    g.fillStyle = '#000'; g.fillRect(x, y, tileW, tileH + BAR)
+    g.drawImage(img, x, y + BAR)
+    g.fillStyle = '#23252d'; g.fillRect(x, y, tileW, BAR)
+    // Swatch = the mood hue itself (OKLCH degrees).
+    g.fillStyle = `oklch(0.68 0.19 ${f.mood.hue})`; g.fillRect(x, y, 5, BAR)
+    const tag = per > 1 ? `${'AB'[r]} ` : '', lx = x + 5 + pad, inner = tileW - 5 - 2 * pad
+    const y1 = y + BAR * 0.28, y2 = y + BAR * 0.74
+    font(fs, 700)
+    text(`${tag}t=${f.t.toFixed(2)}s${f.section ? ` ${f.section}` : ''}`, lx, y1, inner * 0.5, per > 1 ? TAGS[r] : '#ffffff')
+    font(fs)
+    g.textAlign = 'right'
+    text(`${f.mood.key ? `${f.mood.key} ${f.mood.mode}` : 'no key'}  hue ${Math.round(f.mood.hue)}°`, x + tileW - pad, y1, inner * 0.5, '#e6e8ef')
+    text(`luma ${f.meanLuma.toFixed(3)}`, x + tileW - pad, y2, inner * 0.35, '#e6e8ef')
+    g.textAlign = 'left'
+    const on = f.audio.beat
+    g.beginPath(); g.arc(lx + fs * 0.4, y2, fs * 0.36, 0, 7)
+    g.fillStyle = on ? '#ff5fa8' : '#4a4d59'; g.fill()
+    text(`${on ? 'BEAT' : 'beat'}  kick ${f.audio.kick.toFixed(2)}  halo ${f.audio.halo.toFixed(2)}`, lx + fs * 1.2, y2, inner * 0.6, on ? '#ff9cc9' : '#b4b8c5')
+  }
+  return cv.toDataURL('image/png')
+}
+
+// ---- metrics ---------------------------------------------------------------------------
+const round = v => typeof v === 'number' ? +v.toFixed(5) : Array.isArray(v) ? v.map(round)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, round(x)])) : v
+const range = xs => { const v = xs.filter(x => x != null); return v.length ? [Math.min(...v), Math.max(...v)] : null }
+const hueDelta = (a, b) => a == null || b == null ? null : ((b - a + 540) % 360) - 180
+
+function compareRuns(a, b) {
+  let maxDev = a.trace.length === b.trace.length ? 0 : Infinity
+  a.trace.forEach((row, i) => row.forEach((v, k) => { maxDev = Math.max(maxDev, Math.abs(v - (b.trace[i] ? b.trace[i][k] : NaN))) }))
+  const match = maxDev === 0
+  const deltas = a.frames.map((f, i) => {
+    const h = b.frames[i]
+    return {
+      t: f.t, meanLuma: h.meanLuma - f.meanLuma, dominantHue: hueDelta(f.dominantHue, h.dominantHue),
+      moodHue: h.mood.hue - f.mood.hue, valence: h.mood.valence - f.mood.valence, arousal: h.mood.arousal - f.mood.arousal,
+      loudness: h.audio.loudness - f.audio.loudness, halo: h.audio.halo - f.audio.halo, kick: h.audio.kick - f.audio.kick,
+      camera: h.camera.map((v, k) => v - f.camera[k]), cameraIdentical: h.camera.every((v, k) => v === f.camera[k]),
+    }
+  })
+  return {match, maxDev: Number.isNaN(maxDev) ? Infinity : maxDev, steps: a.trace.length, deltas}
+}
+
+function describe(r) {
+  const luma = range(r.frames.map(f => f.meanLuma)), hue = range(r.frames.map(f => f.dominantHue)), mood = range(r.frames.map(f => f.mood.hue))
+  const m = r.frames.at(-1).mood
+  return `luma ${luma.map(x => x.toFixed(3)).join('-')} | image hue ${hue ? hue.map(Math.round).join('-') + '°' : 'none'} | mood hue ${mood.map(Math.round).join('-')}° | key ${m.key ? `${m.key} ${m.mode}` : 'none'} (at end)`
+}
+
+function warnIfStale() {
+  const files = fs.readdirSync(path.join(ROOT, 'src'), {recursive: true}).filter(f => /\.(js|html)$/.test(f))
+  const built = fs.statSync(path.join(ROOT, 'index.html')).mtimeMs
+  if (files.some(f => fs.statSync(path.join(ROOT, 'src', f)).mtimeMs > built + 1000)) console.warn('Warning: src/ is newer than index.html. Run: node src/build.mjs')
+}
+
+async function main() {
+  const opt = parseArgs(process.argv.slice(2))
+  if (opt.help) { console.log(HELP); return 0 }
+  warnIfStale()
+  const compare = opt.specs.length === 2, L = layout(opt)
+  const server = await serve(opt.specs)
+  let browser = null
+  try {
+    browser = await launch()
+    const runs = await Promise.all(opt.specs.map((_, i) => run(browser, server.origin, opt, i, L.tileW)))
+    const page = await browser.newPage()
+    await page.goto(`${server.origin}/__blank`)
+    const title = `${opt.world}  ${opt.width}x${opt.height}  ${opt.seconds}s at ${opt.fps} fps${Object.keys(opt.params).length ? '  ' + Object.entries(opt.params).map(p => p.join('=')).join(' ') : ''}`
+    const sheet = await page.evaluate(drawSheet, {L, title, specs: opt.specs.map(s => s.spec), runs: runs.map(r => ({frames: r.frames, tiles: r.tiles}))})
+
+    const all = k => runs.flatMap((r, i) => r[k].map(e => compare ? `${'AB'[i]}: ${e}` : e))
+    const errors = {consoleErrors: all('consoleErrors'), webglErrors: all('webglErrors'), pageErrors: all('pageErrors')}
+    const cmp = compare ? compareRuns(...runs) : null
+    const runMeta = i => ({audio: opt.specs[i].spec, settings: opt.specs[i].settings, sections: opt.specs[i].sections, frames: runs[i].frames})
+    const metrics = {
+      meta: {
+        tool: 'tools/inspect.mjs', world: opt.world, seconds: opt.seconds, captureFps: opt.fps, simulationHz: SIM_HZ,
+        size: runs[0].info.size, params: opt.params, config: runs[0].info.config, renderer: runs[0].info.renderer,
+        notes: {
+          hue: 'All hues are OKLCH degrees. hueHistogram: 12 bins of 30 degrees from 0, chroma-weighted, sums to 1.',
+          meanLuma: 'Rec. 709 weights on sRGB values, 0 to 1.',
+          fps: 'Offline render throughput on this machine. The only non-deterministic field; not the live frame rate.',
+          beat: 'True when a beat fired within the last 0.1 s. haloPeak and kickPeak cover the time since the previous frame.',
+        },
+      },
+      ...(compare
+        ? {flightMusicIndependent: cmp.match, cameraMaxDeviation: String(cmp.maxDev), cameraStepsCompared: cmp.steps, a: runMeta(0), b: runMeta(1), deltas: cmp.deltas}
+        : runMeta(0)),
+      ...errors,
+    }
+    fs.mkdirSync(opt.out, {recursive: true})
+    const png = path.join(opt.out, compare ? 'compare.png' : 'contact-sheet.png'), json = path.join(opt.out, 'metrics.json')
+    fs.writeFileSync(png, Buffer.from(sheet.split(',')[1], 'base64'))
+    // Rounded for reading; the camera check above ran on the exact values.
+    fs.writeFileSync(json, JSON.stringify(round(metrics), null, 2) + '\n')
+
+    console.log(title)
+    runs.forEach((r, i) => console.log(`${compare ? 'AB'[i] + ' ' : ''}${opt.specs[i].spec}\n  ${describe(r)}`))
+    if (cmp) console.log(`camera: ${cmp.match ? `identical over ${cmp.steps} steps, flight is music-independent` : `DIFFERS, max deviation ${cmp.maxDev}`}`)
+    console.log(`errors: ${errors.webglErrors.length} WebGL, ${errors.pageErrors.length} page, ${errors.consoleErrors.length} console`)
+    for (const e of [...errors.webglErrors, ...errors.pageErrors, ...errors.consoleErrors].slice(0, 10)) console.log('  ' + e)
+    console.log(`${png}\n${json}`)
+    return errors.webglErrors.length || errors.pageErrors.length || (cmp && !cmp.match) ? 1 : 0
+  } finally {
+    if (browser) await browser.close()
+    await server.close()
+  }
+}
+
+main().then(code => { process.exitCode = code }, e => {
+  console.error(e instanceof UsageError ? `${e.message}\nRun with --help for usage.` : `inspect failed: ${e.message}`)
+  process.exitCode = e instanceof UsageError ? 2 : 1
+})

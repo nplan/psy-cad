@@ -40,7 +40,16 @@ export function renderEvents(events, sr, seconds) {
   for (const e of events) {
     if (e.t >= seconds || e.t + e.dur <= 0) continue
     const i0 = Math.floor(e.t * sr), len = Math.max(1, Math.floor(e.dur * sr))
-    if (e.kind === 'hat') {
+    if (e.kind === 'riser') {
+      // Noise sweep that opens up and swells towards its end (club build-ups).
+      let seed = 22222, lp = 0
+      for (let i = 0; i < len && i0 + i < n; i++) {
+        const u = i / len
+        seed = (1664525 * seed + 1013904223) >>> 0
+        lp += (0.03 + 0.8 * u * u) * ((seed / 4294967296) * 2 - 1 - lp)
+        out[i0 + i] += lp * e.gain * u * u
+      }
+    } else if (e.kind === 'hat') {
       let seed = (Math.floor(e.t * 1000) * 1103515245 + 12345) >>> 0
       for (let i = 0; i < len && i0 + i < n; i++) {
         seed = (1664525 * seed + 1013904223) >>> 0
@@ -105,6 +114,43 @@ export function styleEvents({tonic = 0, mode = 'major', bpm = 120, energy = 0.5,
     for (let h = 0; h < hats; h++) out.push({t: t0 + h * bar / hats, dur: 0.03, kind: 'hat', gain: 0.03 * g})
   }
   return out.filter(e => e.t < seconds)
+}
+
+/**
+ * Club arrangement squeezed into `seconds`: groove → breakdown → build → drop, with the
+ * boundaries snapped to beats. Returns {events, sections: [{name, t0, t1}]}.
+ */
+export function clubEvents({tonic = 9, mode = 'minor', bpm = 128, energy = 0.75, seconds = 16}) {
+  const beat = 60 / bpm, events = [], sections = []
+  const names = ['groove', 'breakdown', 'build', 'drop'], ends = [0.28, 0.5, 0.72, 1]
+  let t0 = 0
+  names.forEach((name, i) => {
+    const t1 = i === 3 ? seconds : Math.round(ends[i] * seconds / beat) * beat
+    if (t1 - t0 < beat / 2) return
+    const len = t1 - t0
+    const style = {groove: 0.75 * energy, breakdown: 0.12, build: 0.3 * energy, drop: 0.6 + 0.4 * energy}[name]
+    for (const e of styleEvents({tonic, mode, bpm, energy: style, seconds: len})) {
+      if (e.kind !== 'tone' && (name === 'breakdown' || name === 'build')) continue
+      const swell = name === 'build' ? 0.6 + 0.9 * e.t / len : 1
+      events.push({...e, t: t0 + e.t, dur: Math.min(e.dur, len - e.t), gain: e.gain * swell})
+    }
+    if (name === 'build') {
+      events.push({t: t0, dur: len, kind: 'riser', gain: 0.35 * (0.4 + 0.6 * energy)})
+      // Snare-style roll: quarters, then eighths, then sixteenths.
+      for (let t = 0; t < len - 1e-6;) {
+        const u = t / len
+        events.push({t: t0 + t, dur: 0.09, kind: 'hat', gain: 0.1 + 0.22 * u})
+        t += beat * (u < 0.4 ? 1 : u < 0.75 ? 0.5 : 0.25)
+      }
+    }
+    if (name === 'drop') {
+      const root = 36 + tonic
+      for (let t = beat / 2; t < len; t += beat) events.push({t: t0 + t, dur: Math.min(beat * 0.45, len - t), kind: 'tone', midi: root, gain: 0.2, harmonics: 5})
+    }
+    sections.push({name, t0, t1})
+    t0 = t1
+  })
+  return {events, sections}
 }
 
 export function renderStyle(opts, sr = 48000) {

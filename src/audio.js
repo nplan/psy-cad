@@ -24,9 +24,9 @@ const TAU = Math.PI * 2
 const HOP = 128
 const FFTN = 256
 const CAP = 4096
-const ANALYSER_N = 4096
+export const ANALYSER_N = 4096
 
-const WORKLET = `
+export const WORKLET = `
 const TAU = Math.PI * 2
 class PcbvizAnalyse extends AudioWorkletProcessor {
   constructor() {
@@ -211,12 +211,7 @@ export class AudioEngine {
       this.an.smoothingTimeConstant = 0
       this.an.minDecibels = -90
       this.an.maxDecibels = -20
-      this.freq = new Uint8Array(this.an.frequencyBinCount)
-      this.fDb = new Float32Array(this.an.frequencyBinCount)
-      this.fMag = new Float32Array(this.an.frequencyBinCount)
-      this.fTime = new Float32Array(this.an.fftSize)
-      this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
-      this.rate = this.ctx.sampleRate / HOP
+      this.initAnalysis()
       try {
         const url = URL.createObjectURL(new Blob([WORKLET], {type: 'application/javascript'}))
         await this.ctx.audioWorklet.addModule(url)
@@ -235,6 +230,25 @@ export class AudioEngine {
       }
     }
     if (this.ctx.state === 'suspended') await this.ctx.resume()
+  }
+
+  /** Analysis buffers for the current ctx + analyser. */
+  initAnalysis() {
+    this.freq = new Uint8Array(this.an.frequencyBinCount)
+    this.fDb = new Float32Array(this.an.frequencyBinCount)
+    this.fMag = new Float32Array(this.an.frequencyBinCount)
+    this.fTime = new Float32Array(this.an.fftSize)
+    this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
+    this.rate = this.ctx.sampleRate / HOP
+  }
+
+  /** Inspection only (src/inspect.js, ?capture=1): a manual clock and analyser. */
+  attachManual(clock, analyser) {
+    this.stop()
+    this.ctx = clock
+    this.an = analyser
+    this.initAnalysis()
+    this.set('inspect', 'INSPECT')
   }
 
   connectSource(node) {

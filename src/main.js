@@ -19,6 +19,7 @@ import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSample
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
+import {createInspector} from './inspect.js'
 
 const Q = new URLSearchParams(location.search)
 const CAPTURE = Q.get('capture') === '1'
@@ -336,6 +337,7 @@ function render(a) {
   const bank = Math.sin(S.rollPhase) * 0.18 * cfg.flyRoll
   const up = [Math.sin(bank), Math.cos(bank), 0]
   const fovRad = clamp(cfg.flyFov, 32, 98) * Math.PI / 180
+  if (CAPTURE) S.cam = {pos: [camX, camY, S.flyZ], look: [lookX, lookY], bank, fov: fovRad}
   // Camera-relative rendering: the eye stays at z = 0 and every world places its
   // geometry at (worldZ - cameraZ), computed in JS doubles. Float32 vertex maths on
   // the GPU then never sees large coordinates, so hours of flight cannot jitter.
@@ -626,6 +628,14 @@ window.__viz = {
   },
   /** Dev/test access to the active world object (verification scripts only). */
   world: () => (board ? board.world : null),
+}
+
+// Deterministic stepping + audio injection for tools/inspect.mjs. Never exists in normal use.
+if (CAPTURE) {
+  window.__viz.inspect = createInspector({
+    audio, state: S,
+    stepFrame(dt) { const a = update(dt, dt); render(a); return a },
+  })
 }
 
 ;(async function boot() {

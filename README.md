@@ -70,6 +70,35 @@ Saved settings and presets are migrated when they load (config v9):
 
 Presets from v2 JSON still load.
 
+## Visual inspection
+
+`tools/inspect.mjs` shows what the visualization does over time, with and without music. It opens the built `index.html` in headless Chrome, steps it at a fixed 60 Hz, feeds audio samples through the real beat, feature and mood code, and writes an annotated contact sheet plus `metrics.json`. On the same machine, the same command gives the same picture every time.
+
+```bash
+node src/build.mjs   # the tool runs the built page, so build first
+
+# One world, one sound
+node tools/inspect.mjs --world drawing --audio synthetic:bpm=120,key=D,mode=major,energy=0.7
+
+# Groove, breakdown, build and drop, scaled to the length of the run
+node tools/inspect.mjs --audio synthetic:bpm=128,key=A,mode=minor,energy=0.9,structure=club --seconds 24 --fps 1
+
+# Two sounds on the same flight, side by side
+node tools/inspect.mjs --compare synthetic:bpm=92,key=A,mode=minor,energy=0.2 synthetic:bpm=128,key=C,mode=major,energy=0.9
+
+# Your own track, with tuning overrides
+node tools/inspect.mjs --world code --audio ~/Music/track.mp3 --param moodRange=2 --param flyVias=0.4
+```
+
+Other options: `--seconds` (6), `--fps` (2), `--size` (1280x720), `--out` (`shots/inspect-<timestamp>`). `--param` takes any knob key from `src/config.js`, and `viaGlow` also works for `flyVias`. `--help` lists everything.
+
+- **Contact sheet** (`contact-sheet.png`, or `compare.png`): each tile shows the time, detected key, mood hue, beat, kick, halo and mean luma.
+- **`metrics.json`**: the same values per frame, plus a hue histogram, valence, arousal, loudness, camera position and any errors. All hues are OKLCH degrees. `fps` is offline render throughput, not the live frame rate, and is the only field that varies between runs.
+- **Compare mode** also writes per-frame deltas and `flightMusicIndependent`, which is true only if position, look direction, bank and field of view match exactly at every 60 Hz step.
+- **Exit code**: 1 for WebGL errors, uncaught page errors or a camera that reacts to music; 2 for bad options.
+
+Key detection needs several seconds of music, so use `--seconds 12` or more to judge key and mode. The tool needs Google Chrome (or Playwright's Chromium) and `npm ci` in `tools/`. Its page hook, `src/inspect.js`, is created only with `?capture=1`.
+
 ## Build
 
 ```bash
