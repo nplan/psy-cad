@@ -47,7 +47,7 @@ const state = {cam: {pos: [0, 0, 0], look: [0, 0], bank: 0, fov: 1}}
 const rows = []
 const I = createInspector({audio, state, stepFrame(dt) {
   const raw = audio.update(dt)
-  const c = club.step(dt, {feat: raw.feat, kickAges: raw.kickAges, live: raw.drive, strobe: 0})
+  const c = club.step(dt, {feat: raw.feat, kickAges: raw.kickAges, envPulse: raw.pulse, live: raw.drive, strobe: 0})
   rows.push({t: (rows.length + 1) / 60, wash: c.wash, bpm: c.bpm, sec: c.section, moodBpm: raw.bpm})
   return {raw, club: c, halo: 0, kick: 0, mood: mood.step(null, dt)}
 }})

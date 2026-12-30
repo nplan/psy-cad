@@ -22,6 +22,7 @@ import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
 import {ClubDirector} from './club.js'
 import {createInspector} from './inspect.js'
+import {mountDevRecorder} from './devrec.js'
 
 const Q = new URLSearchParams(location.search)
 const CAPTURE = Q.get('capture') === '1'
@@ -211,6 +212,7 @@ function screenAspect() {
 
 let audioRecorder = null
 let audioOverride = null
+let devRec = null   // input recorder, ?dev=1 only
 
 function update(dt, audioDt = dt) {
   S.t += dt
@@ -254,10 +256,11 @@ function update(dt, audioDt = dt) {
   if (cfg.reactivityStyle === 'club') {
     if (!S.club) clubDirector.reset()
     S.club = clubDirector.step(audioDt, {
-      feat: raw.feat, kickAges: raw.kickAges, live: gain01 > 0 ? raw.drive : 0,
+      feat: raw.feat, kickAges: raw.kickAges, envPulse: raw.pulse, live: gain01 > 0 ? raw.drive : 0,
       wash: cfg.clubWash, strobe: cfg.clubStrobe, reduced: reducedMotion, theme: pal.mood ? null : themeRoles(),
     })
   } else S.club = null
+  if (devRec) devRec.frame(raw, S.club)
 
   const bpmHz = raw.bpm > 55 ? (raw.bpm / 60) : (cfg.tempoPrior / 60)
   S.beatTotal += dt * bpmHz
@@ -700,6 +703,7 @@ if (CAPTURE) {
   })
   window.__viz.dock = dock
   window.__viz.panel = panel
+  if (Q.get('dev') === '1') devRec = mountDevRecorder({audio, panel: $('panel'), onToast: toast})
   wire()
   await activateEntry(findEntry(cfg.sampleId, cfg.cadType), {fast: true})
   poke()

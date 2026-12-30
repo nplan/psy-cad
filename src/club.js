@@ -2,13 +2,13 @@
 //  CLUB — the "Club" reactivity style: a small virtual lighting desk.
 //
 //  KickTracker     low-band packets from the audio clock → kick times
-//  ClubDirector    kicks + features → section, palette pair, wash, gain, haze, strobe
+//  PulseTracker    (src/pulse.js) three-band onsets → tempo and beat phase
+//  ClubDirector    kicks + pulse + features → section, palette pair, wash, gain, haze, strobe
 //
 //  Research and mapping: docs/music-reactivity.md. Colour and light only: nothing here
 //  reaches the camera. Pure module (no DOM, no WebGL), tested by tools/test-club.mjs.
 // =====================================================================================
 import {clamp, clamp01, lerp, AREnv, oklchToRgbF} from './features.js'
-const TAU = Math.PI * 2
 
 export const CLUB_SECTIONS = ['intro', 'groove', 'breakdown', 'build', 'blackout', 'drop']
 
@@ -18,6 +18,9 @@ export const CLUB = {
   washGap: 0.334,         // s: whole-scene flips never exceed 3 per second
   hold: 0.30,             // share of a beat the wash stays fully lit
   release: 0.085,         // decay time constant as a share of a beat
+  breakGap: 2.2,          // beats without any low-band hit that make a breakdown
+  lead: 0.008,            // s
+  forget: 8,              // s of silence after which the tempo is dropped
   floor: 0.08,            // dark state never decays to zero
   dark: 1.60, bright: 2.05,  // line light at the dark and bright ends
   master: {intro: 0.46, groove: 0.9, breakdown: 0.27, build: 0.32, blackout: 0.08, drop: 1},
@@ -99,14 +102,15 @@ export class KickTracker {
     for (const x of r) lo = Math.min(lo, x.env)
     const rise = this.env - lo
     this.peak = Math.max(rise, this.peak * Math.exp(-dt / 20))
-    // Low band only, and a short refractory so off-beat bass can be seen and then
-    // rejected by the beat grid. Strength is the rise, used to prefer real kicks.
+    // Low band only, with a short refractory: busy bass counts too, and shows that the low
+    // end is playing. Strength is the rise, used to tell a kick from a soft thump.
     if (rise > 0.09 && rise > 0.40 * this.peak && rise > 0.28 * Math.sqrt(this.mix) && t - this.last > 0.11) {
       this.last = t
       this.hits.push({t, s: rise})
       if (this.hits.length > 64) this.hits.shift()
     }
   }
+
   /** Kicks newly reached by the listener's clock: [{t, s}]. */
   take(heard) {
     const out = this.hits.filter(h => h.t > this.cursor && h.t <= heard)
@@ -116,8 +120,6 @@ export class KickTracker {
 }
 
 // ---- the desk --------------------------------------------------------------------------
-const median = xs => xs.slice().sort((a, b) => a - b)[xs.length >> 1]
-
 export class ClubDirector {
   constructor() {
     this.cols = CLUB_PAIRS[0].dark.map(() => [0, 0, 0])
@@ -129,14 +131,16 @@ export class ClubDirector {
     this.kicks = []
     this.kickN = 0
     this.period = 0.5
-    this.locked = false
+    this.locked = false       // a tempo is known
+    this.pulseLocked = false  // ...and it comes from the pulse tracker, not from bare kicks
+    this.shownBpm = 0; this.shownOff = 0
     this.beat = 0
-    this.hits = []
-    this.havePhase = false
+    this.firedBeat = null     // last beat that flashed
+    this.lastHit = -1e9       // last low-band hit, on the beat or not
+    this.hitLevel = 0         // usual strength of a hit while the groove plays
+    this.hitsSince = 0        // when the current run of hits began
     this.coasting = false
-    this.lastGridKick = -1e9
-    this.nextBeatFire = 0
-    this.offGrid = 0
+    this.silentFor = 0
     this.phraseBeat = 0
     this.pairIdx = 0
     this.section = 'intro'
@@ -167,131 +171,68 @@ export class ClubDirector {
     if (name === 'breakdown') this.clearLevels()
   }
 
-  /**
-   * Tempo from intervals between all recent low-band hits, not only neighbours.
-   * Off-beat bass adds half-beat gaps; the beat itself still shows up between kicks.
-   * A failed estimate never drops an existing lock.
-   */
-  retime() {
-    const k = this.hits
-    if (k.length < 4) return
-    const now = k[k.length - 1].t
-    const recent = k.filter(h => now - h.t < 8)
-    if (recent.length < 4) return
-    const bins = new Map()
-    for (let i = 0; i < recent.length; i++) {
-      for (let j = i + 1; j < recent.length; j++) {
-        let dt = recent[j].t - recent[i].t
-        if (dt > 2.6) break
-        if (dt < 0.18) continue
-        let p = dt
-        while (p > 0.95) p /= 2
-        while (p < 0.33) p *= 2
-        if (p < 0.33 || p > 0.95) continue
-        const key = Math.round(p * 250)
-        const w = Math.sqrt(Math.max(1e-6, recent[i].s) * Math.max(1e-6, recent[j].s))
-        bins.set(key, (bins.get(key) || 0) + w)
-      }
-    }
-    if (!bins.size) return
-    // Smooth neighbouring bins, then pick the strongest period.
-    const keys = [...bins.keys()].sort((a, b) => a - b)
-    let best = null, bestW = 0, total = 0
-    for (const key of keys) {
-      let w = 0
-      for (let d = -2; d <= 2; d++) w += (bins.get(key + d) || 0) * (d === 0 ? 1 : 0.45)
-      total += bins.get(key) || 0
-      if (this.locked) {
-        const bpm = 60 / (key / 250)
-        const cur = 60 / this.period
-        if (Math.abs(bpm - cur) / cur < 0.04) w *= 1.35
-      }
-      if (w > bestW) { bestW = w; best = key }
-    }
-    if (best == null || bestW < total * 0.18) return
-    // A double-length interval is common, but it is not the beat if the beat itself is well supported.
-    const half = Math.round(best / 2)
-    let halfW = 0
-    for (let d = -2; d <= 2; d++) halfW += (bins.get(half + d) || 0) * (d === 0 ? 1 : 0.45)
-    if (half / 250 >= 0.33 && halfW > bestW * 0.45) best = half
-    let period = best / 250
-    // Weighted mean around the winner.
-    let sw = 0, sp = 0
-    for (const key of keys) if (Math.abs(key - best) <= 3) { const w = bins.get(key); sw += w; sp += w * key / 250 }
-    if (sw > 0) period = sp / sw
-    if (this.locked && Math.abs(period - this.period) / this.period > 0.06) {
-      this.challenger = Math.abs(period - (this.challenger || 0)) / period < 0.04 ? period : period
-      this.challengerN = (this.challengerN || 0) + 1
-      if (this.challengerN < 6) return
-    }
-    this.challengerN = 0
-    if (this.locked) this.period += (period - this.period) * 0.25
-    else this.period = period
-    this.locked = true
-    this.alignPhase()
+  unlock() {
+    this.locked = this.pulseLocked = this.coasting = false
+    this.shownBpm = this.shownOff = 0
+    this.kicks = []; this.hitLevel = 0
   }
 
-  /** Phase from the strongest cluster of hit times modulo the beat. */
-  alignPhase() {
-    const k = this.hits
-    if (!this.locked || k.length < 3) return
-    const P = this.period, now = k[k.length - 1].t
-    const bins = 24, acc = new Float64Array(bins)
-    for (const h of k) {
-      if (now - h.t > 8) continue
-      const ph = ((h.t / P) % 1 + 1) % 1
-      acc[Math.min(bins - 1, Math.floor(ph * bins))] += h.s
-    }
-    let bi = 0
-    for (let i = 1; i < bins; i++) if (acc[i] > acc[bi]) bi = i
-    let sx = 0, sy = 0
-    for (const h of k) {
-      if (now - h.t > 8) continue
-      const ph = ((h.t / P) % 1 + 1) % 1
-      let d = ph - (bi + 0.5) / bins
-      d -= Math.round(d)
-      if (Math.abs(d) > 1.6 / bins) continue
-      const ang = ph * TAU
-      sx += Math.cos(ang) * h.s
-      sy += Math.sin(ang) * h.s
-    }
-    if (sx * sx + sy * sy < 1e-8) return
-    let mean = Math.atan2(sy, sx) / TAU
-    if (mean < 0) mean += 1
-    const residue = mean * P
-    // Beat phase 0 sits on the residue. Keep the integer beat continuous.
-    const frac = (((this.t - residue) / P) % 1 + 1) % 1
-    if (!this.havePhase) {
-      this.beat = Math.round(this.beat - frac) + frac
-      this.havePhase = true
-    } else {
-      // Move only the fraction, so the beat count used for phrases cannot jump.
-      let err = frac - (this.beat - Math.floor(this.beat))
-      err -= Math.round(err)
-      this.beat += err * 0.25
-    }
-    this.residue = residue
+  /** Tempo and beat phase from the pulse tracker. It holds through breakdowns, so this does too. */
+  followPulse(pulse) {
+    if (!pulse) return
+    if (!(pulse.bpm > 0)) { if (this.pulseLocked) this.unlock(); return }   // new source or long silence
+    this.locked = this.pulseLocked = true
+    this.period = 60 / pulse.bpm
+    // Slide only the fraction, so the beat count used for phrases cannot jump.
+    let err = pulse.phase - (this.beat - Math.floor(this.beat))
+    err -= Math.round(err)
+    this.beat += err * 0.25
+  }
+
+  /** Before the pulse locks: evenly spaced kicks are a tempo by themselves. Busy bass is not. */
+  followKicks(at) {
+    const k = this.kicks, n = k.length
+    if (n < 5) return
+    const gaps = [1, 2, 3, 4].map(i => k[n - i] - k[n - i - 1]), P = (k[n - 1] - k[n - 5]) / 4
+    if (P < 0.37 || P > 0.86 || gaps.some(g => Math.abs(g - P) > 0.05 * P)) return
+    if (!this.locked) { this.locked = true; this.beat = Math.round(this.beat) + (this.t - at) / P }
+    this.period = P
+    const b = this.beat - (this.t - at) / P
+    this.beat -= (b - Math.round(b)) * 0.45
+  }
+
+  /**
+   * A steady kick: four hits in the last bar without a hole, or, where the mix hides some of
+   * them, half the beats of the last three bars. A few stray thumps are not a groove.
+   */
+  running(at) {
+    const bar = 4 * (this.locked ? this.period : 0.6)
+    const hits = bars => this.kicks.filter(t => t > at - (bars + 0.05) * bar).length
+    return (at - this.hitsSince > 0.85 * bar && hits(1) >= 4) || (this.locked && hits(3) >= 6 && hits(1) >= 2)
+  }
+
+  /** The readout: steady digits. Moves only when the tempo has really moved. */
+  readout(dt) {
+    if (!this.locked) { this.shownBpm = this.shownOff = 0; return 0 }
+    const bpm = 60 / this.period
+    this.shownOff = Math.abs(bpm - this.shownBpm) > 0.6 ? this.shownOff + dt : 0
+    if (!this.shownBpm || this.shownOff > 1) { this.shownBpm = bpm; this.shownOff = 0 }
+    return this.shownBpm
   }
 
   onKick(at, strength = 1) {
-    this.hits.push({t: at, s: strength})
-    if (this.hits.length > 48) this.hits.shift()
-    this.retime()
-    const err = this.beat - Math.round(this.beat)
-    const onGrid = !this.locked || Math.abs(err) < 0.14
-    if (this.locked && !onGrid) return   // off-beat bass: not a kick
-    const gap = this.kicks.length ? at - this.kicks[this.kicks.length - 1] : Infinity
+    const sec = this.section, playing = sec === 'groove' || sec === 'drop'
+    // In a break, a soft thump is not the kick coming back.
+    if (!playing && sec !== 'intro' && strength < 0.5 * this.hitLevel) return
+    if (at - this.lastHit > CLUB.breakGap * this.period) this.hitsSince = at
+    this.lastHit = at
+    if (playing) this.hitLevel += (strength - this.hitLevel) * (this.hitLevel ? 0.05 : 1)
     const breakBeats = this.breakT == null ? 0 : (at - this.breakT) / this.period
     this.kicks.push(at)
     this.kickN++
-    this.lastGridKick = at
-    if (this.kicks.length > 12) this.kicks.shift()
-    const sec = this.section
-    const drop = (sec === 'breakdown' && breakBeats >= 6.5) || ((sec === 'build' || sec === 'blackout') && breakBeats >= 3.5)
-      || (sec === 'blackout')
-
-    // Pull the beat onto this kick, gently, so the grid stays on the drums.
-    if (this.locked && Math.abs(err) < 0.14) this.beat -= err * 0.45
+    if (this.kicks.length > 30) this.kicks.shift()
+    if (!this.pulseLocked) this.followKicks(at)
+    const drop = (sec === 'breakdown' && breakBeats >= 6.5) || (sec === 'build' && breakBeats >= 3.5) || sec === 'blackout'
 
     if (drop) {
       this.enter('drop')
@@ -299,14 +240,15 @@ export class ClubDirector {
       this.burst = 1
       this.fireT = -1e9
     } else if (sec === 'breakdown') this.enter('groove')   // a short fill, not a real break
-    else if (sec === 'intro' && (this.locked || this.kicks.filter(t => t > at - 4).length >= 6)) {
+    else if (sec === 'intro' && this.running(at)) {
       this.enter('groove')
       this.phraseBeat = Math.round(this.beat)
     }
     if (this.section !== 'build') this.breakT = null
     if (!drop && Math.round(this.beat) - this.phraseBeat >= CLUB.phraseBeats) this.nextPair()
 
-    if (at - this.fireT >= CLUB.washGap) {
+    // No beat grid yet: flash on the kick itself.
+    if (!this.pulseLocked && at - this.fireT >= CLUB.washGap) {
       this.fireT = at
       this.fireAmp = this.section === 'intro' ? 0.45 : 1
     }
@@ -327,7 +269,7 @@ export class ClubDirector {
   }
 
   detect(feat, dt) {
-    const lastKick = this.kicks.length ? this.kicks[this.kicks.length - 1] : -1e9
+    const lastKick = this.lastHit
     const quiet = this.t - lastKick, held = this.t - this.since
     // Averages of power, not of dB, so gaps between notes do not look like quiet music.
     // Riser: A-weighted level and highs over 0.5 s. Pre-drop cut: plain RMS, 0.5 s vs 25 ms.
@@ -345,14 +287,15 @@ export class ClubDirector {
     this.hist.push({t: this.t, a: this.a, h: this.h})
     while (this.hist[0].t < this.t - 4.2) this.hist.shift()
 
-    const missing = quiet > (this.locked ? 1.6 * this.period : 2)
+    // Any low-band hit counts, on the beat or not: busy bass is not a breakdown.
+    const missing = quiet > (this.locked ? CLUB.breakGap * this.period : 2)
     const s = this.section
     if (s === 'groove' || s === 'drop') {
       const r = this.rise(4)
-      this.rising = r.a > 2 && r.h > 6 ? this.rising + dt : 0
+      this.rising = held > 4 && r.a > 2 && r.h > 6 ? this.rising + dt : 0   // compare groove with groove
       if (missing) { this.breakT = lastKick; this.enter('breakdown') }
       else if (s === 'drop' && held > CLUB.dropBeats * this.period) this.enter('groove')
-      else if (s === 'groove' && held > 4 && this.rising > 1) this.enter('build')
+      else if (s === 'groove' && this.rising > 1) this.enter('build')
     } else if (s === 'breakdown' || s === 'intro') {
       const r = this.rise(1.6)
       const up = r.h > 2.5 && r.a > -3
@@ -364,7 +307,7 @@ export class ClubDirector {
       const r = this.rise(2.5)
       this.falling = r.a < 0.3 && r.h < 0.5 ? this.falling + dt : 0
       if (held > 0.8 && this.fast < this.slow * 0.1) this.enter('blackout')
-      else if (this.falling > 2.5) this.enter(missing ? 'breakdown' : 'groove')
+      else if (this.falling > 2.5 || (!missing && held > 40 * this.period)) this.enter(missing ? 'breakdown' : 'groove')
     } else if (s === 'blackout' && held > Math.max(1.2, 4 * this.period)) this.enter('breakdown')
   }
 
@@ -373,30 +316,40 @@ export class ClubDirector {
    * live: 0..1; wash: Club wash depth knob; strobe: Drop strobe knob; reduced:
    * prefers-reduced-motion; theme: six fixed role colours, or null for the Club pairs.
    */
-  step(dt, {feat = null, kickAges = [], live = 0, wash = 1, strobe = 0.2, reduced = false, theme = null} = {}) {
+  step(dt, {feat = null, kickAges = [], envPulse = null, live = 0, wash = 1, strobe = 0.2, reduced = false, theme = null} = {}) {
     dt = clamp(dt, 0, 0.5)
     this.t += dt
     this.beat += dt / this.period
+    // The memory of how hard kicks hit fades in a break, so a quieter song is not ignored.
+    if (this.section !== 'groove' && this.section !== 'drop') this.hitLevel *= Math.exp(-dt / 20)
     if (feat && live > 0.02) {
+      this.silentFor = 0
+      this.followPulse(envPulse)
       for (const age of kickAges) {
         if (age && typeof age === 'object') this.onKick(this.t - age.age, age.s)
         else this.onKick(this.t - age)
       }
       this.detect(feat, dt)
-    } else if (live <= 0.02 && this.section !== 'intro') {
-      this.enter('intro')
-      this.kicks = []; this.locked = false; this.havePhase = false; this.breakT = null; this.clearLevels()
+    } else if (live <= 0.02) {
+      if (this.section !== 'intro') { this.enter('intro'); this.kicks = []; this.breakT = null; this.clearLevels() }
+      // A gap between songs or a short pause keeps the tempo; a real stop clears it.
+      this.silentFor += dt
+      if (this.silentFor > CLUB.forget && this.locked) this.unlock()
     }
-    // Coast: if a locked groove misses a kick, flash on the remembered beat instead.
-    this.coasting = this.locked && this.t - this.lastGridKick > 1.7 * this.period
-    if (this.locked && this.havePhase && (this.section === 'groove' || this.section === 'drop')) {
-      const nearest = Math.round(this.beat)
-      if (nearest > this.nextBeatFire && Math.abs(this.beat - nearest) < 0.08 && this.t - this.fireT > 0.6 * this.period) {
-        this.nextBeatFire = nearest
-        if (this.t - this.lastGridKick > 1.45 * this.period) {
-          this.fireT = this.t
-          this.fireAmp = 1
-        }
+    // Coast: the tempo is remembered, not heard. On after 4 bars without a hit, off once
+    // hits have run for 2 bars, so a fill or a single thump does not toggle it.
+    const gap = (this.t - this.lastHit) / this.period
+    if (!this.locked) this.coasting = false
+    else if (gap > 16) this.coasting = true
+    else if (gap < CLUB.breakGap && this.lastHit - this.hitsSince > 8 * this.period) this.coasting = false
+    // On a grid the wash fires with the beat, half a frame early so it lands centred on it.
+    const sec = this.section, kicking = gap < CLUB.breakGap
+    if (this.pulseLocked && live > 0.02 && (sec === 'groove' || sec === 'drop' || (kicking && (sec === 'intro' || sec === 'build')))) {
+      const b = this.beat + CLUB.lead / this.period, n = Math.floor(b)
+      if (n !== this.firedBeat && b - n < 0.12 && this.t - this.fireT > Math.max(CLUB.washGap, 0.6 * this.period)) {
+        this.firedBeat = n
+        this.fireT = this.t
+        this.fireAmp = sec === 'intro' ? 0.45 : 1
       }
     }
 
@@ -451,7 +404,7 @@ export class ClubDirector {
       gain: master * (lerp(CLUB.dark, CLUB.bright, glow) + 0.3 * burst),
       haze: master * (0.16 + 0.64 * glow + 0.2 * burst) * (s === 'build' ? 0.8 + 0.6 * this.lift : 1),
       lift: s === 'build' ? this.lift : 0,
-      bpm: this.locked ? 60 / P : 0, coasting: this.coasting, beat: this.beat, kickN: this.kickN, kickAge: this.t - (this.kicks.at(-1) ?? -1e9), colors,
+      bpm: this.readout(dt), locked: this.locked, coasting: this.coasting, beat: this.beat, kickN: this.kickN, kickAge: this.t - this.lastHit, colors,
     }
     return this.state
   }

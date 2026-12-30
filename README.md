@@ -44,6 +44,7 @@ To test the feature maths without a browser, run `node tools/test-features.mjs` 
 *Style → Reactivity* in the dev panel (or `?reactivityStyle=club`, short form `?musicStyle=club`) replaces the soft Mood response with a small virtual lighting desk, `src/club.js`:
 
 - The whole scene flips between a dark and a bright state on every kick, with a wide haze around the lit lines. The first pair is navy and cyan.
+- Tempo and beat come from their own tracker, `src/pulse.js`, which holds the BPM through breakdowns. *coast* next to the BPM in the dev panel means the tempo is being remembered through a quiet stretch.
 - It detects intro, groove, breakdown, build, blackout and drop from the music and lights each one differently. The palette pair changes on every drop and every 16 bars.
 - *Club wash depth* sets how far the light flips. *Drop strobe* (default 0.20, 0 = Off) only fires on drops.
 - With `prefers-reduced-motion` there is no strobe, and the washes become slow and shallow.
@@ -62,6 +63,8 @@ With a fixed theme, the theme's own colours are the bright state. The background
 Press `P` or open `?dev=1`.
 
 The top of the panel shows the source, BPM, frame rate, and a live mood readout: key, valence and arousal, the arc hue, the six current colours, and the loudness and band meters.
+
+With `?dev=1` (not with `P` alone) the panel also has a **Capture** card for beat-tracking reports. *Record input* records the live tab, mic or file audio, and stopping saves it as a WAV. *Export beat JSON* saves the tracker's state for the same span: time, BPM shown, coast, section, wash, lock and kick times. Both files are made in the browser and nothing is uploaded.
 
 - **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**

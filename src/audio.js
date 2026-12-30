@@ -18,6 +18,7 @@
 // =====================================================================================
 import {FeatureEngine} from './features.js'
 import {KickTracker} from './club.js'
+import {PulseTracker} from './pulse.js'
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 const lerp = (a, b, k) => a + (b - a) * k
@@ -203,11 +204,12 @@ export class AudioEngine {
     this.prevPhase = 0
     this.beatCount = 0
     this.kicks = new KickTracker()
+    this.pulse = new PulseTracker()
     this.glitch = 0
     this.out = {
       bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false,
       beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
-      feat: null, kickAges: [],
+      feat: null, kickAges: [], pulse: null,
     }
     this.onChange = () => {}
   }
@@ -291,6 +293,7 @@ export class AudioEngine {
     this.lastPacketT = -1
     this.beatCount = 0
     this.kicks.reset()
+    this.pulse.reset()
     // Fresh feature history per source, so a new song does not inherit the old key.
     if (this.ctx && this.an) this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
     this.out.feat = null
@@ -403,6 +406,7 @@ export class AudioEngine {
     const dt = this.lastPacketT < 0 ? HOP / (this.ctx ? this.ctx.sampleRate : 48000) : Math.max(1e-4, Math.min(.05, p.t - this.lastPacketT))
     this.lastPacketT = p.t
     this.kicks.push(p.t, p.sub ?? p.bass, p.rms)
+    this.pulse.push(p.t, p.sub ?? p.bass, p.mid, p.high)
     const envOf = (key, value) => {
       this.peak[key] = Math.max(value, this.peak[key] * Math.exp(-dt / 3.2), 1e-6)
       const raw = clamp(value / this.peak[key], 0, 1)
@@ -627,6 +631,7 @@ export class AudioEngine {
     dt = Math.max(0, Math.min(0.1, dt))
     const o = this.out
     o.kickAges = []
+    o.pulse = null
     let bass = 0, mid = 0, high = 0, kick = 0, beat = false, phase = 0, onsetV = 0
     const silent = this.kind === 'ambient' || !this.ctx || this.lastPacketT < 0
       || (this.ctx.currentTime - this.lastPacketT > 0.3)
@@ -637,6 +642,7 @@ export class AudioEngine {
       const s = this.sample(heard)
       bass = s.bass; mid = s.mid; high = s.high
       o.kickAges = this.kicks.take(heard).map(h => ({age: heard - h.t, s: h.s}))
+      o.pulse = this.pulse.read(heard)
       const tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
       if (tempoOk) {
         phase = this.phaseAt(heard)

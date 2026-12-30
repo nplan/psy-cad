@@ -42,15 +42,25 @@ The first two know the track in advance. Psy-CAD hears live audio, so it works l
 
 ### Kicks
 
-The mood engine's beat clock follows all onsets, and on house music it can lock to the off-beats: it read 157–178 BPM on the 128 BPM test track. Club therefore has its own kick tracker. The audio worklet adds a low band (two poles at 150 Hz), and `KickTracker` looks for sharp rises that are strong next to recent kicks and next to the whole mix. Tempo comes from the gaps between kicks. The wash fires on the detected kick itself, not on a prediction, so it does not flash when the kick drops out.
+The mood engine's beat clock follows all onsets, and on house music it can lock to the off-beats: it read 157–178 BPM on the 128 BPM test track. Club therefore has its own kick tracker. The audio worklet adds a low band (two poles at 150 Hz), and `KickTracker` looks for sharp rises that are strong next to recent kicks and next to the whole mix. These hits decide the sections. They do not decide the tempo: on loud masters the bass leaves no gap between kicks, and counting hits there reads a wrong BPM.
+
+### Tempo and beat
+
+`src/pulse.js` (`PulseTracker`) finds the tempo from onsets in three bands (sub, mid, high):
+
+- **Tempo.** A running autocorrelation with a 12 s memory is summed over the first 8 beats of every tempo from 70 to 162 BPM. Faster music is read at half time. The first lock needs the same tempo in 6 checks, 0.25 s apart.
+- **Beat.** The recent onsets are folded over one beat. The peak gives the exact position. The sub decides which half of the beat is the kick, because a loud off-beat hat can be the strongest onset in the mix.
+- **Holding.** Tempo and beat run on through breakdowns. While the sub is thin, the beat cannot move to another place. Another tempo takes over only after it has been clearly stronger for 5 s, so a new song needs about 10 to 20 s. The tempo is dropped after 8 s of silence.
+
+Once the pulse is locked, the wash fires on that beat grid. Until then it fires on the detected kicks. *Coast* next to the BPM means the tempo is remembered, not heard: it comes on after 4 bars without a low-end hit and goes off once hits have run for 2 bars.
 
 ### Sections
 
 | Section | Detected by | Light |
 | --- | --- | --- |
 | intro | No steady kick yet, or silence | Low wash, half-strength pulses |
-| groove | Kicks lock to a tempo | Full flips between the dark and bright state |
-| breakdown | No kick for 1.6 beats | Blue wash at 15–25% of the drop's peak, no pulses |
+| groove | A bar of steady kicks | Full flips between the dark and bright state |
+| breakdown | No low-end hit for 2.2 beats | Blue wash at 15–25% of the drop's peak, no pulses |
 | build | Energy above 2.5 kHz climbs during a break, or highs and level climb together over a groove | Light and haze rise steadily |
 | blackout | Level falls 10 dB below its recent average during a build | Near-dark, but not zero |
 | drop | The first kick after a blackout, or after a long enough break | Burst on beat 1, the next palette pair, full flips |
@@ -93,7 +103,8 @@ Speed, sway, bank, field of view and the camera path never read the audio, in ei
 - Bars are counted from the first locked kick or the last drop. They are not true downbeats.
 - A kick roll inside a build can trigger the drop early.
 - Music without a clear kick stays in the intro look.
-- The detector has been tuned on synthetic house tracks only, so real mixes may need other thresholds.
+- The tempo and beat tracker was tuned on six real tracks (house, techno, melodic, indie dance, hip-hop) and two synthetic ones. The section thresholds have had less tuning: in a sparse intro, a few bass notes can still read as a short groove or drop.
+- In a section without a kick, joining the music mid-way can put the beat on the off-beat until the kick returns.
 
 ## Checking it
 

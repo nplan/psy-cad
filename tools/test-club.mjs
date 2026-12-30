@@ -2,6 +2,7 @@
 // palette and wash maths, then the section detector on audio that runs through the real
 // worklet, AudioEngine and FeatureEngine. Also run by tools/test-features.mjs.
 import {CLUB, CLUB_PAIRS, CLUB_SECTIONS, BREAKDOWN_PAIR, ClubDirector, KickTracker, washColors, washShape, strobeShape} from '../src/club.js'
+import {PulseTracker} from '../src/pulse.js'
 import {AudioEngine} from '../src/audio.js'
 import {createInspector} from '../src/inspect.js'
 import {DEFAULTS, sanitizeConfig, serializeConfig} from '../src/config.js'
@@ -49,6 +50,46 @@ check('strobe never exceeds its knob, and 0 is off', peakStrobe <= 0.2 && strobe
   check('take() hands out each kick once, on the listener clock', k.take(1.1).length === 2 && k.take(1.1).length === 0 && k.take(1.75).length === 2)
 }
 
+// ---- pulse tracker and readout, on made-up packets ---------------------------------------
+{
+  // Loud-master house: the sub never leaves a gap (bass moves on every 16th), claps on 2 and 4,
+  // and the off-beat hat is louder than anything on the beat.
+  const parts = [
+    {t0: 0, t1: 40, bpm: 138, on: true}, {t0: 40, t1: 62, bpm: 138, on: false}, {t0: 62, t1: 80, bpm: 138, on: true},
+    {t0: 80, t1: 83, bpm: 0}, {t0: 83, t1: 95, bpm: 138, on: true}, {t0: 95, t1: 140, bpm: 122, on: true}, {t0: 140, t1: 152, bpm: 0}]
+  const k = new KickTracker(), p = new PulseTracker(), d = new ClubDirector(), rows = []
+  let seed = 7, i = 0, live = 0
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const hit = (x, P, tau) => { const a = ((x % P) + P) % P; return Math.exp(-a / tau) }
+  for (let f = 1; f <= 152 * 60; f++) {
+    const now = f / 60
+    for (; i * 0.00267 < now; i++) {
+      const t = i * 0.00267, s = parts.find(q => t < q.t1) || parts.at(-1), x = t - s.t0, P = 60 / s.bpm, n = () => 0.7 + 0.6 * rnd()
+      if (!s.bpm) { k.push(t, 0, 0); p.push(t, 0, 0, 0); continue }
+      const sub = s.on ? 0.05 * hit(x, P, 0.12) + 0.04 * (0.4 + 0.6 * hit(x, P / 4, 0.06)) : 0.0006 * n()
+      const mid = s.on ? 0.02 * hit(x - P, 2 * P, 0.05) + 0.01 * hit(x, P, 0.02) + 0.004 : 0.004
+      const high = s.on ? 0.002 * hit(x - P / 2, P, 0.03) + 0.0008 * hit(x, P, 0.02) + 1e-5 : 1e-5
+      k.push(t, sub * n(), 0.3); p.push(t, sub * n(), mid * n(), high * n())
+    }
+    const s = parts.find(q => now < q.t1) || parts.at(-1)
+    live += ((s.bpm ? 1 : 0) - live) * (1 - Math.exp(-1 / 60 / (s.bpm ? 0.4 : 0.9)))
+    const c = d.step(1 / 60, {feat: {aDb: -15, highDb: -40, rmsDb: -12}, kickAges: k.take(now).map(h => ({age: now - h.t, s: h.s})), envPulse: p.read(now), live, strobe: 0})
+    const b = s.bpm ? (now - s.t0) * s.bpm / 60 : 0
+    rows.push({t: now, bpm: c.bpm, coast: c.coasting, wash: c.wash, off: (b - Math.round(b)) * (s.bpm ? 60 / s.bpm : 0)})
+  }
+  const span = (a, b) => rows.filter(r => r.t > a && r.t <= b), first = rows.find(r => r.bpm > 0)
+  const flips = (list, key) => list.slice(1).filter((r, j) => key(r) !== key(list[j])).length
+  check('busy bass: locks within 8 s, on the right tempo', first && first.t < 8 && Math.abs(first.bpm - 138) < 1, first)
+  check('busy bass: the readout holds one number through groove, break and a 3 s pause', flips(span(8, 95), r => Math.round(r.bpm)) === 0 && span(8, 95).every(r => Math.abs(r.bpm - 138) < 1),
+    [...new Set(span(8, 95).map(r => Math.round(r.bpm)))])
+  check('coast comes on once in the break and goes off once after it', flips(span(8, 80), r => r.coast) === 2 && !span(8, 40).some(r => r.coast) && span(50, 62).every(r => r.coast) && !span(68, 80).some(r => r.coast), flips(span(8, 80), r => r.coast))
+  const fires = span(12, 40).filter((r, j, l) => j && r.wash > 0.6 && l[j - 1].wash <= 0.6)
+  check('washes sit on the kick, not on the louder off-beat hat', fires.length > 55 && fires.filter(r => Math.abs(r.off) < 0.03).length > 0.95 * fires.length, {n: fires.length, off: fires.slice(0, 5).map(r => r.off)})
+  const moved = rows.find(r => r.t > 95 && Math.abs(r.bpm - 122) < 1)
+  check('a new song at another tempo takes over within 20 s, in one step', moved && moved.t < 115 && flips(span(95, 140), r => Math.round(r.bpm)) === 1, moved)
+  check('a real stop clears the readout', rows.at(-1).bpm === 0, rows.at(-1))
+}
+
 // ---- end to end ------------------------------------------------------------------------
 const SR = 48000
 /** Real audio path at 60 Hz. Returns one row per frame. */
@@ -57,7 +98,7 @@ function play(events, seconds, opts = {}) {
   const state = {cam: {pos: [0, 0, 0], look: [0, 0], bank: 0, fov: 1}}, rows = []
   const I = createInspector({audio, state, stepFrame(dt) {
     const raw = audio.update(dt)
-    const c = club.step(dt, {feat: raw.feat, kickAges: raw.kickAges, live: raw.drive, ...opts})
+    const c = club.step(dt, {feat: raw.feat, kickAges: raw.kickAges, envPulse: raw.pulse, live: raw.drive, ...opts})
     rows.push({t: (rows.length + 1) / 60, ...c, colors: c.colors.map(x => [...x]), kicks: raw.kickAges.length,
       aDb: raw.feat && raw.feat.aDb, cen: raw.feat && raw.feat.centroid})
     return {raw, club: c, halo: 0, kick: 0, mood: mood.step(null, dt)}
