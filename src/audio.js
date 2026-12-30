@@ -190,6 +190,7 @@ export class AudioEngine {
     this.lastOnsetT = -1
     this.onsets = []
     this.bpm = 0
+    this.heldBpm = 0
     this.conf = 0
     this.cand = 0
     this.candN = 0
@@ -278,6 +279,7 @@ export class AudioEngine {
     this.fluxWin = []
     this.fftWin = []
     this.bpm = 0
+    this.heldBpm = 0
     this.conf = 0
     this.origin = 0
     this.haveOrigin = false
@@ -634,7 +636,7 @@ export class AudioEngine {
       const heard = this.ctx.currentTime - delay + lead
       const s = this.sample(heard)
       bass = s.bass; mid = s.mid; high = s.high
-      o.kickAges = this.kicks.take(heard).map(t => heard - t)
+      o.kickAges = this.kicks.take(heard).map(h => ({age: heard - h.t, s: h.s}))
       const tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
       if (tempoOk) {
         phase = this.phaseAt(heard)
@@ -677,7 +679,11 @@ export class AudioEngine {
     o.beat = beat && g > 0.28
     o.beatPhase = g > 0.2 ? phase : (this.t * 0.015) % 1
     o.beatCount = this.beatCount
-    o.bpm = (this.conf > 0.14 && g > 0.35) ? this.bpm : 0
+    const tempoShown = this.conf > 0.14 && g > 0.35 && this.bpm > 0
+    if (tempoShown) this.heldBpm = this.bpm
+    // Keep the last tempo while music is still playing, instead of dropping to a dash.
+    o.bpm = tempoShown ? this.bpm : (this.heldBpm && g > 0.08 ? this.heldBpm : 0)
+    o.bpmCoasting = !tempoShown && o.bpm > 0
     o.conf = this.conf
     o.live = g
     o.drive = g

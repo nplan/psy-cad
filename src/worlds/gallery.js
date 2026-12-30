@@ -55,6 +55,12 @@ export const galleryFrame = frame => {
   return {...frame, fogEnd, fogStart: fogEnd * 0.34, nearFade0: 0.16, nearFade1: 0.6}
 }
 
+/** Stacked sheets dissolve before the camera reaches them, so a sheet never splits around the view. */
+export const stackFrame = frame => {
+  const fogEnd = frame.fogEnd * 1.5
+  return {...frame, fogEnd, fogStart: fogEnd * 0.42, nearFade0: 1.15, nearFade1: 2.05}
+}
+
 /** Darken everything already drawn behind a panel. `quad` is a unit quad VAO of shape 5. */
 export function occlude(gl, prog, quad, model) {
   gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA)
@@ -63,4 +69,33 @@ export function occlude(gl, prog, quad, model) {
   gl.bindVertexArray(quad.vao)
   gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, quad.count)
   gl.blendFunc(gl.ONE, gl.ONE)
+}
+
+/**
+ * Centred stack for the reading worlds: one panel faces the camera and fills the view,
+ * the next ones wait further down the flight path, slightly shifted, rolled and turned
+ * so their edges peek out like sheets in a drafting stack. Placement depends on flight
+ * distance only.
+ */
+const STACK_X = [0, 0.10, -0.08, 0.05, -0.11, 0.07]
+const STACK_Y = [0.02, -0.06, 0.07, -0.03, 0.05, -0.07]
+const STACK_ROLL = [0.0, 0.045, -0.035, 0.025, -0.05, 0.03]
+const STACK_YAW = [0.0, -0.05, 0.04, -0.03, 0.055, -0.035]
+export const STACK_GAP = 2.7
+
+export function stackSlots(flyZ, fogEnd, gap) {
+  const out = []
+  for (let k = Math.ceil((flyZ + fogEnd) / gap); k * gap > flyZ - 1.4; k--) {
+    const dist = k * gap - flyZ
+    const i = mod(k, STACK_X.length)
+    const yaw = STACK_YAW[i], roll = STACK_ROLL[i]
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cr = Math.cos(roll), sr = Math.sin(roll)
+    out.push({k, dist, side: 0, model: new Float32Array([
+      cy * cr, sr, -sy * cr, 0,
+      -cy * sr, cr, sy * sr, 0,
+      sy, 0, cy, 0,
+      STACK_X[i], STACK_Y[i], -dist, 1,
+    ])})
+  }
+  return out
 }

@@ -408,14 +408,14 @@ export function mountPanel({
       $('pmRes').textContent = `${Math.round(perf.quality * 100)}% · ${perf.w}×${perf.h}`
     }
     $('pmSrc').textContent = label || 'OFF'
-    $('pmBpm').textContent = a.bpm ? `${Math.round(a.bpm)} BPM` : '— BPM'
+    $('pmBpm').textContent = a.bpm ? `${Math.round(a.bpm)} BPM${a.bpmCoasting ? ' · coast' : ''}` : '— BPM'
     if (!mood) return
     const k = mood.key
     $('pmKey').textContent = k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting'
     $('pmVA').textContent = `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`
     $('pmHue').textContent = `${Math.round(((mood.hue % 360) + 360) % 360)}°`
     if (club) {
-      $('pmBpm').textContent = club.bpm ? `${Math.round(club.bpm)} BPM` : '— BPM'
+      $('pmBpm').textContent = club.bpm ? `${Math.round(club.bpm)} BPM${club.coasting ? ' · coast' : ''}` : '— BPM'
       $('pmVA').textContent = club.section.toUpperCase()
       $('pmHue').textContent = club.pairName
     }

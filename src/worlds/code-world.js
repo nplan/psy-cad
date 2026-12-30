@@ -9,7 +9,7 @@
 import {wrapPhase} from '../fly3d.js'
 import {buildSdfAtlas, pushGlyph, GLYPH_ADV, GLYPH_CAP, GLYPH_BASE} from '../glyph-atlas.js'
 import {DOCS, COLS, colourLine} from './code-content.js'
-import {gallerySlots, galleryFrame, placeOn, occlude, GAP} from './gallery.js'
+import {stackSlots, stackFrame, placeOn, occlude, STACK_GAP} from './gallery.js'
 
 const HALF_W = 1.1, HALF_H = 0.92
 const CELL = 0.081                 // glyph cell
@@ -157,8 +157,8 @@ export class CodeFlyWorld {
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     this.clock += dt * RATE * (cfg.codeSpeed ?? 1)
 
-    const f = galleryFrame(frame)
-    const slots = gallerySlots(flyZ, f.fogEnd, GAP * (cfg.codeSpacing ?? 1), HALF_W)
+    const f = stackFrame(frame)
+    const slots = stackSlots(flyZ, f.fogEnd, STACK_GAP * (cfg.codeSpacing ?? 1))
     const seen = new Set(slots.map(s => s.k))
     for (const k of this.born.keys()) if (!seen.has(k)) this.born.delete(k)
 

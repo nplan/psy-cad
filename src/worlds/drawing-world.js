@@ -11,7 +11,7 @@ import {fetchPsyz, wrapPhase} from '../fly3d.js'
 import {buildSdfAtlas, pushGlyph, GLYPH_CAP, GLYPH_BASE} from '../glyph-atlas.js'
 import {extractParts} from './mech-parse.js'
 import {buildSheet, SHEETS, SHEET_W, SHEET_H} from './drafting.js'
-import {gallerySlots, galleryFrame, placeOn, occlude, GAP} from './gallery.js'
+import {stackSlots, stackFrame, placeOn, occlude, STACK_GAP} from './gallery.js'
 
 const HALF_W = 1.25                          // world half width of a sheet
 const K = (HALF_W * 2) / SHEET_W             // sheet mm -> world
@@ -164,8 +164,8 @@ export class DrawingFlyWorld {
     const {fly} = this, {gl} = fly
     const {cfg, flyZ, frame} = ctx
     const pace = Math.max(0.1, cfg.drawPace ?? 1)
-    const f = galleryFrame(frame)
-    const slots = gallerySlots(flyZ, f.fogEnd, GAP * (cfg.drawSpacing ?? 1), HALF_W)
+    const f = stackFrame(frame)
+    const slots = stackSlots(flyZ, f.fogEnd, STACK_GAP * (cfg.drawSpacing ?? 1))
     const {progLine, progQuad, progGlyph} = fly
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
