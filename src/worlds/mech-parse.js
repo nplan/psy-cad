@@ -249,7 +249,7 @@ function refine(d, P) {
  * @param {ArrayBuffer} buffer inflated MCH3/MCH4 payload
  * @param {{budget?: number}} opts
  */
-export function parseMech(buffer, {budget = 150000} = {}) {
+export function parseMech(buffer, {budget = 250000} = {}) {
   const d = decode(buffer)
   const {bounds, q} = d, sourceSegs = d.n
   let {n, role} = d
