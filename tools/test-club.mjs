@@ -96,7 +96,8 @@ const SET = {tonic: 9, mode: 'minor', bpm: 128, energy: 0.85, seconds: 16}
   const {rows, S, P, drop} = checkArrangement('128 BPM house', SET, {strobe: 0})
   const lit = [], dark = []
   for (let n = 1; S.drop.t0 + (n + 1) * P < 16; n++) { lit.push(at(rows, S.drop.t0 + n * P + 0.06).wash); dark.push(at(rows, S.drop.t0 + (n + 0.8) * P).wash) }
-  check('drop wash is near-binary (> 0.95 lit, < 0.08 dark)', Math.min(...lit) > 0.95 && Math.max(...dark) < 0.08, {lit, dark})
+  check('drop wash is near-binary (> 0.95 lit, 0.05 to 0.15 dark)', Math.min(...lit) > 0.95 && Math.max(...dark) < 0.15 && Math.min(...dark) >= 0.05, {lit, dark})
+  check('wash never falls to zero in any section', rows.every(r => r.wash >= CLUB.floor - 1e-6), Math.min(...rows.map(r => r.wash)))
   const g = x => mean(span(rows, x.t0 + 1, x.t1).map(r => r.gain))
   const ratio = g(S.breakdown) / Math.max(...drop.map(r => r.gain))
   check('breakdown light is 15-25% of the drop peak', ratio > 0.15 && ratio < 0.25, ratio)

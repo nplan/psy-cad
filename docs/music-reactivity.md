@@ -59,7 +59,7 @@ A drop relaxes into a groove after 16 bars. A gap shorter than about 6 beats is 
 
 ### Wash and palette pairs
 
-The wash reaches full brightness within about two frames, holds for 30% of a beat, then decays fast enough to be dark again before the next kick. The pairs are Navy / Cyan (first, from the clip), Violet / Hot Pink, Deep Red / Amber, Deep Teal / Electric Mint and Cobalt / Magenta. The pair changes on every drop and every 16 bars (64 beats). In most dark states the vias are a dim red, standing in for the practical lights.
+The wash reaches full brightness within about two frames, holds for 30% of a beat, then decays fast enough to return to the dark state before the next kick. It never falls below 0.08, and the dark state is lit enough to keep the dark colour readable. The bright state keeps enough contrast to read the lines. The pairs are Navy / Cyan (first, from the clip), Violet / Hot Pink, Deep Red / Amber, Deep Teal / Electric Mint and Cobalt / Magenta. The pair changes on every drop and every 16 bars (64 beats). In most dark states the vias are a dim red, standing in for the practical lights.
 
 These pairs deliberately leave Mood's indigo-to-pink arc. With a fixed theme selected, the theme's colours are the bright state and navy is the dark one.
 

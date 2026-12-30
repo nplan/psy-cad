@@ -17,8 +17,9 @@ export const CLUB = {
   washGap: 0.334,         // s: whole-scene flips never exceed 3 per second
   hold: 0.30,             // share of a beat the wash stays fully lit
   release: 0.085,         // decay time constant as a share of a beat
-  dark: 1.05, bright: 2.4,   // light output at wash 0 and 1
-  master: {intro: 0.5, groove: 0.9, breakdown: 0.36, build: 0.42, blackout: 0.14, drop: 1},
+  floor: 0.08,            // dark state never decays to zero
+  dark: 1.60, bright: 2.05,  // line light at the dark and bright ends
+  master: {intro: 0.46, groove: 0.9, breakdown: 0.27, build: 0.32, blackout: 0.08, drop: 1},
 }
 
 // ---- palette pairs ---------------------------------------------------------------------
@@ -31,7 +32,7 @@ const pair = (id, name, dark, bright) => {
 const NAVY = [[0.40, 0.17, 266], [0.44, 0.18, 262], [0.36, 0.15, 270], [0.42, 0.17, 258], [0.35, 0.14, 266], [0.31, 0.11, 22]]
 export const CLUB_PAIRS = [
   pair('navy-cyan', 'Navy / Cyan', NAVY,
-    [[0.84, 0.15, 205], [0.89, 0.13, 200], [0.76, 0.15, 222], [0.86, 0.14, 198], [0.74, 0.15, 228], [0.92, 0.10, 196]]),
+    [[0.79, 0.16, 208], [0.82, 0.16, 204], [0.72, 0.16, 224], [0.80, 0.16, 202], [0.70, 0.16, 228], [0.84, 0.15, 200]]),
   pair('violet-pink', 'Violet / Hot Pink',
     [[0.40, 0.21, 292], [0.44, 0.22, 296], [0.36, 0.20, 286], [0.42, 0.21, 300], [0.35, 0.18, 288], [0.33, 0.13, 10]],
     [[0.70, 0.25, 350], [0.75, 0.21, 345], [0.66, 0.26, 338], [0.72, 0.23, 355], [0.63, 0.26, 330], [0.82, 0.14, 345]]),
@@ -137,7 +138,7 @@ export class ClubDirector {
     this.rising = 0; this.falling = 0
     this.fireT = -1e9; this.fireAmp = 0
     this.burst = 0
-    this.wash = 0
+    this.wash = CLUB.floor
     this.lift = 0
     this.master = new AREnv(0.05, 0.12)
     this.master.y = CLUB.master.intro
@@ -288,15 +289,16 @@ export class ClubDirector {
     this.burst *= Math.exp(-dt / 0.55)
 
     // Whole-scene wash: kicks in grooves and drops, a steady level elsewhere.
-    const base = s === 'intro' ? 0.12 : s === 'breakdown' ? 0.35 : s === 'build' ? 0.36 + 0.54 * this.lift : 0
+    const base = s === 'intro' ? 0.12 : s === 'breakdown' ? 0.35 : s === 'build' ? 0.36 + 0.54 * this.lift : CLUB.floor
     const pulse = s === 'blackout' || s === 'breakdown' ? 0 : this.fireAmp * washShape(this.t - this.fireT, P)
     const depth = clamp01(wash) * (reduced ? 0.4 : 1)
     // Less depth means a steadier light, not a darker one.
     const steady = 0.45
     const pulsing = s === 'groove' || s === 'drop'
-    const target = pulsing ? lerp(steady, pulse, depth) : Math.max(base, pulse * depth)
+    const level = lerp(CLUB.floor, 1, clamp01(pulse))
+    const target = Math.max(CLUB.floor, pulsing ? lerp(steady, level, depth) : Math.max(base, pulse * depth))
     const tau = target > this.wash ? (reduced ? 0.16 : 0.008) : (reduced ? 0.3 : 0.018)
-    this.wash += (target - this.wash) * (1 - Math.exp(-dt / tau))
+    this.wash = Math.max(CLUB.floor, this.wash + (target - this.wash) * (1 - Math.exp(-dt / tau)))
 
     // Strobe: the first bar of a drop, then the last beat of every fourth bar.
     let flash = 0
@@ -306,7 +308,7 @@ export class ClubDirector {
     }
 
     const M = CLUB.master
-    const goal = s === 'build' ? lerp(M.build, 0.95, this.lift) : s === 'blackout' && reduced ? 0.3 : M[s]
+    const goal = s === 'build' ? lerp(M.build, 0.95, this.lift) : s === 'blackout' && reduced ? 0.18 : M[s]
     this.master.attack = reduced ? 0.4 : 0.04
     this.master.release = reduced ? 0.5 : s === 'blackout' ? 0.05 : 0.14
     const master = this.master.step(goal, dt)
@@ -323,10 +325,11 @@ export class ClubDirector {
     const lit = clamp01(this.wash + flash)
     const colors = washColors(this.dark, this.bright, lit, this.cols)
     const burst = reduced ? 0 : this.burst * lit
+    const glow = clamp01((lit - CLUB.floor) / (1 - CLUB.floor))
     this.state = {
       section: s, pair: goalPair.id, pairName: goalPair.name, wash: lit, strobe: flash,
-      gain: master * (lerp(CLUB.dark, CLUB.bright, lit) + 0.5 * burst),
-      haze: master * (0.08 + 0.92 * lit + 0.35 * burst) * (s === 'build' ? 0.8 + 0.6 * this.lift : 1),
+      gain: master * (lerp(CLUB.dark, CLUB.bright, glow) + 0.3 * burst),
+      haze: master * (0.16 + 0.64 * glow + 0.2 * burst) * (s === 'build' ? 0.8 + 0.6 * this.lift : 1),
       lift: s === 'build' ? this.lift : 0,
       bpm: this.locked ? 60 / P : 0, beat: this.beat, kickN: this.kickN, kickAge: this.t - (this.kicks.at(-1) ?? -1e9), colors,
     }

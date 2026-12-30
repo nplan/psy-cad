@@ -197,7 +197,7 @@ const wrap = (x, p) => x - Math.floor(x / p) * p
 const WORLD_SPEED = {pcb3d: 1.02, mech: 0.9, tables: 1.12, drawing: 0.76, code: 0.76}
 // Club style per world: light left at full wash, and haze. Dense or text-heavy worlds
 // need less of both, or the bright state buries their lines.
-const CLUB_LIGHT = {pcb3d: [1, 7], mech: [0.36, 1.6], tables: [0.5, 1.6], drawing: [0.7, 3], code: [0.6, 2.4]}
+const CLUB_LIGHT = {pcb3d: [0.85, 4.8], mech: [0.42, 1.9], tables: [0.56, 1.7], drawing: [0.78, 3.1], code: [0.67, 2.5]}
 const HALO_MIN_GAP = 0.45
 const HALO_ATTACK = 0.012
 const HALO_RELEASE = 0.22
