@@ -8,7 +8,7 @@
 //  (club.js) replaces colour and light with kick-locked washes. Rendering is
 //  camera-relative (eye at z = 0).
 // =====================================================================================
-import {AudioEngine} from './audio.js'
+import {AudioEngine, listInputs, sourceError} from './audio.js'
 import {Scene} from './scene.js'
 import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
 import {PcbFlyWorld} from './worlds/pcb-world.js'
@@ -16,7 +16,7 @@ import {MechFlyWorld} from './worlds/mech-world.js'
 import {TablesFlyWorld} from './worlds/tables-world.js'
 import {DrawingFlyWorld} from './worlds/drawing-world.js'
 import {CodeFlyWorld} from './worlds/code-world.js'
-import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSampleId} from './config.js'
+import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSampleId, AUDIO_SOURCES} from './config.js'
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
@@ -519,28 +519,93 @@ function frame(now) {
   requestAnimationFrame(frame)
 }
 
+// ---- Sound source. Capture only ever starts from a click or a key, never on load.
+const liveSource = () => AUDIO_SOURCES.some(s => s.id === audio.kind) ? audio.kind : 'off'
+function syncSound() {
+  if (dock) { dock.suggest(cfg.audioSource); dock.set('sound', liveSource()) }
+  if (panel) panel.syncAudio()
+}
+audio.onChange = kind => {
+  if (kind === 'ambient') hideHint()
+  syncSound()
+}
+
+function rememberSource(kind) {
+  cfg.audioSource = kind
+  saveConfig(cfg)
+}
+
+/** The saved input device, else a loopback device, else ask in the panel (returns null). */
+async function chooseInput(current) {
+  const list = await listInputs({ask: true})
+  if (panel) panel.setInputs(list)
+  if (!current()) return null
+  const found = cfg.audioDevice ? list.find(d => d.id === cfg.audioDevice)
+    : list.find(d => /blackhole|loopback|soundflower|vb-?cable/i.test(d.label))
+  if (found) return found
+  rememberSource('device')
+  syncSound()
+  openAudioPicker()
+  toast(!list.length ? 'No audio input found' : cfg.audioDevice ? 'The saved input is not connected. Choose another in the panel' : 'Choose an input device in the panel', 5000)
+  return null
+}
+
+let soundReq = 0   // only the newest request may start; an older prompt answered late is dropped
 async function handleSound(kind) {
+  const req = ++soundReq, current = () => req === soundReq
+  hideHint()
   if (kind === 'off') {
     audio.useAmbient()
-    if (dock) dock.set('sound', 'off')
     toast('Sound off', 1400)
     return
   }
   try {
-    await audio.useStream(kind)
-    if (dock) dock.set('sound', kind)
-    toast(kind === 'mic' ? 'Listening to microphone' : 'Capturing tab audio')
+    let device = null
+    if (kind === 'device') {
+      device = await chooseInput(current)
+      if (!device) return
+      cfg.audioDevice = device.id
+    }
+    const got = await audio.useStream(kind, {device: device ? device.id : '', current})
+    if (!got) return
+    rememberSource(kind)
+    syncSound()
+    if (kind === 'system' && got === 'tab') toast('That is one tab only. Pick "Entire Screen" to hear everything', 5000)
+    else toast(got === 'mic' ? 'Listening to microphone' : got === 'device' ? `Listening to ${device.label}` : `Capturing ${got} audio`)
+    showSourceHint(got)
   } catch (e) {
+    if (!current()) return
     audio.useAmbient()
-    if (dock) dock.set('sound', 'off')
-    toast(e.message || String(e), 5000)
+    toast(sourceError(e, kind), 7000)
   }
 }
 
-audio.onChange = kind => {
-  if (!dock) return
-  if (kind === 'mic' || kind === 'tab') dock.set('sound', kind)
-  else if (kind === 'ambient') dock.set('sound', 'off')
+function openAudioPicker() {
+  togglePanel(true)
+  if (panel) panel.showAudio()
+}
+
+// ---- One small self-fading hint at the top, clickable.
+let hintT = 0, hintAction = null, tabHintShown = false
+function showHint(text, action, ms = 6000) {
+  const h = $('hint')
+  h.textContent = text
+  hintAction = action
+  h.classList.add('show')
+  clearTimeout(hintT)
+  hintT = setTimeout(hideHint, ms)
+}
+function hideHint() {
+  clearTimeout(hintT)
+  $('hint').classList.remove('show')
+}
+const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement)
+function showSourceHint(kind) {
+  if (kind === 'system' && !isFullscreen()) showHint('Press F or click for fullscreen', fullscreen)
+  else if (kind === 'tab' && !tabHintShown) {
+    tabHintShown = true
+    showHint('System audio or an input device avoids the sharing banner', openAudioPicker)
+  }
 }
 
 function togglePanel(v) {
@@ -566,7 +631,7 @@ function poke() {
 
 function fullscreen() {
   const d = document, e = d.documentElement
-  if (d.fullscreenElement || d.webkitFullscreenElement) {
+  if (isFullscreen()) {
     const fn = d.exitFullscreen || d.webkitExitFullscreen
     return fn && fn.call(d)
   }
@@ -579,6 +644,12 @@ function wire() {
   addEventListener('pointerdown', poke)
   addEventListener('resize', resize)
   poke()
+  $('hint').addEventListener('click', () => { hideHint(); hintAction && hintAction() })
+  for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, hideHint)
+  // Fill the device list when names are already allowed; never prompts.
+  const refreshInputs = () => listInputs().then(list => panel && panel.setInputs(list)).catch(() => {})
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshInputs)
+  refreshInputs()
 
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return
@@ -684,6 +755,7 @@ if (CAPTURE) {
   registerWorlds(fly3d)
   dock = mountDock({
     sound: 'off',
+    suggested: cfg.audioSource,
     cad: cfg.cadType,
     theme: cfg.palette,
     onSound: handleSound,
@@ -700,6 +772,9 @@ if (CAPTURE) {
     onToast: toast,
     getSamples: () => samplesForType(cfg.cadType),
     getBoard: () => board,
+    onSound: handleSound,
+    onDevice: id => { cfg.audioDevice = id; handleSound('device') },
+    getSound: liveSource,
   })
   window.__viz.dock = dock
   window.__viz.panel = panel

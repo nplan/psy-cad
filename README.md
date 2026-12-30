@@ -4,7 +4,7 @@ A browser music visualizer for real CAD engineering data. One world at a time, i
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev). The v3 preview for this branch is [cursor-psy-cad-v3-96a7.psy-cad.pages.dev](https://cursor-psy-cad-v3-96a7.psy-cad.pages.dev).
 
-Open `index.html` over HTTP so the lazy-loaded `data/*.bin` assets can load. Needs WebGL2. Chrome or Edge is needed for tab-audio capture.
+Open `index.html` over HTTP so the lazy-loaded `data/*.bin` assets can load. Needs WebGL2. Chrome or Edge is needed for tab and system audio capture.
 
 ## Worlds
 
@@ -27,6 +27,22 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
 
 Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do. In the default Mood style, pulses stay beat-locked under the pulse cap.
 
+## Audio input
+
+Pick a source in the dock's sound menu, or in the dev panel (`P`) under *Music reactivity → Audio input*. The last source and device are remembered in this browser and marked *suggested*; capture always waits for your click. `?audio=tab`, `system`, `device` or `mic` sets the suggestion.
+
+- **Mic**: the room, through the default microphone.
+- **Tab audio**: one browser tab. Pick the tab and turn on *Also share tab audio*. Chrome shows a sharing banner that a page cannot hide.
+- **System audio**: everything the Mac plays, with no banner. Pick *Entire Screen* and turn on *Also share system audio*, then press `F` for fullscreen. Needs Chrome 141+ and macOS 14.2+; Safari cannot do it. The picture of your screen is not used.
+- **Input device**: any audio input, including a loopback device. No screen sharing at all.
+
+### BlackHole on macOS
+
+1. Install BlackHole 2ch from [existential.audio/blackhole](https://existential.audio/blackhole/).
+2. In *Audio MIDI Setup*, press `+` and choose *Create Multi-Output Device*. Tick your speakers or AirPods first, then BlackHole 2ch.
+3. Select the Multi-Output Device as the Mac's sound output, so you still hear the music.
+4. In Psy-CAD choose *Input device*, allow the microphone, and pick *BlackHole 2ch*.
+
 ## Music and mood
 
 The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser (about 85 ms at 48 kHz) feeds `src/features.js`:
@@ -37,7 +53,7 @@ The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser
 
 The *Mood* theme (the default) uses the engine. The other themes are fixed palettes, and their trails and fringe use the palette's own colours.
 
-To test the feature maths without a browser, run `node tools/test-features.mjs` (a few minutes), or `node tools/test-club.mjs` for the Club style alone (a few seconds). It uses an original synth loop from `tools/test-synth.mjs`.
+To test the feature maths without a browser, run `node tools/test-features.mjs` (a few minutes), or `node tools/test-club.mjs` for the Club style alone (a few seconds). It uses an original synth loop from `tools/test-synth.mjs`. `node tools/test-sources.mjs` checks the audio input picker in headless Chrome with faked capture streams.
 
 ### Club style
 
@@ -55,7 +71,7 @@ With a fixed theme, the theme's own colours are the bright state. The background
 
 ## Controls
 
-- Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Tables, Drawing, Code), Theme, Fullscreen.
+- Dock: Sound (Off / Mic / Tab audio / System audio / Input device), CAD type (PCB, Mechanical, Tables, Drawing, Code), Theme, Fullscreen.
 - Keyboard: `F` fullscreen · `H` hide UI · `P` dev panel · `M` mic · `T` tab audio · `I` sound off · `1` to `5` select a world · `N` / `B` next model · `Esc` closes the panel.
 
 ## Dev panel
@@ -64,10 +80,11 @@ Press `P` or open `?dev=1`.
 
 The top of the panel shows the source, BPM, frame rate, and a live mood readout: key, valence and arousal, the arc hue, the six current colours, and the loudness and band meters.
 
-With `?dev=1` (not with `P` alone) the panel also has a **Capture** card for beat-tracking reports. *Record input* records the live tab, mic or file audio, and stopping saves it as a WAV. *Export beat JSON* saves the tracker's state for the same span: time, BPM shown, coast, section, wash, lock and kick times. Both files are made in the browser and nothing is uploaded.
+With `?dev=1` (not with `P` alone) the panel also has a **Capture** card for beat-tracking reports. *Record input* records the live input, and stopping saves it as a WAV. *Export beat JSON* saves the tracker's state for the same span: time, BPM shown, coast, section, wash, lock and kick times. Both files are made in the browser and nothing is uploaded.
 
 - **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
+  - *Audio input*: source, input device, stop.
   - *Style*: Mood or Club, Club wash depth, drop strobe.
   - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
   - *Mood*: mood colours (how far music moves the palette), mood range (84° = the indigo-to-pink arc, up to the full 360° wheel), mood speed, idle drift, colour phase.

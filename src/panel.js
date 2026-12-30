@@ -5,11 +5,12 @@
 //  localStorage), and JSON export/import (copy, download, paste, file import).
 // =====================================================================================
 import {
-  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_SECTIONS, KNOB_GROUPS, ALL_KNOBS, CHOICES, DEFAULTS, BUILTIN_PRESETS,
+  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_SECTIONS, KNOB_GROUPS, ALL_KNOBS, CHOICES, DEFAULTS, BUILTIN_PRESETS, AUDIO_SOURCES,
   serializeConfig, sanitizeConfig, getAllPresets, getActivePresetName, setActivePresetName,
   saveNamedPreset, renameNamedPreset, deleteNamedPreset, loadUserPresets, saveUserPresets,
   parseImportedJson,
 } from './config.js'
+import {svg} from './dock.js'
 
 const fmtVal = (knob, v) => knob.fmt ? knob.fmt(v) : (+v).toFixed(knob.step < 0.01 ? 3 : 2)
 
@@ -22,6 +23,9 @@ export function mountPanel({
   onToast,
   getSamples,
   getBoard,
+  onSound,
+  onDevice,
+  getSound,
 }) {
   const root = document.getElementById('panel')
   if (!root) return null
@@ -114,9 +118,20 @@ export function mountPanel({
       </div>
       ${g.world === 'pcb3d' ? '<div class="p-sub-h">LAYERS SHOWN</div><div class="p-checks" id="layerChecks"></div>' : ''}
     </details>`
+  const audioHtml = `
+    <details class="p-group" open id="audioInput">
+      <summary><span>AUDIO INPUT</span></summary>
+      <div class="p-srcs">
+        ${AUDIO_SOURCES.map(s => `
+          <button type="button" class="p-src" data-src="${s.id}">${svg(s.id)}<span><b>${s.name}</b><small>${s.hint}</small></span><em class="tag"></em></button>`).join('')}
+      </div>
+      <label class="p-field" id="audioDeviceRow" hidden><span>Device</span><select id="selAudioDevice"></select></label>
+      <div class="p-btns" id="audioStopRow" hidden><button type="button" id="bAudioStop">Stop listening</button></div>
+    </details>`
   knobContainer.innerHTML = KNOB_SECTIONS.map(sec => `
     <div class="p-section" data-section="${sec.id}">
       <h2 class="p-sec-h">${sec.title.toUpperCase()}</h2>
+      ${sec.id === 'music' ? audioHtml : ''}
       ${KNOB_GROUPS.filter(g => g.section === sec.id).map(groupHtml).join('')}
     </div>`).join('')
 
@@ -163,7 +178,8 @@ export function mountPanel({
     const prevPalette = cfg.palette
     const prevCad = cfg.cadType
     const prevSample = cfg.sampleId
-    Object.assign(cfg, clean)
+    // Presets are looks: they never change where the sound comes from.
+    Object.assign(cfg, clean, {audioSource: cfg.audioSource, audioDevice: cfg.audioDevice})
     if (preserveDrawing) {
       cfg.cadType = prevCad
       cfg.sampleId = prevSample
@@ -201,7 +217,37 @@ export function mountPanel({
     }
     renderSamples()
     renderPresetList()
+    syncAudio()
   }
+
+  // ---- Audio input picker ----
+  let inputs = []
+  function syncAudio() {
+    const live = getSound()
+    for (const b of root.querySelectorAll('.p-src')) {
+      const id = b.dataset.src, on = id === live, hinted = live === 'off' && id === cfg.audioSource
+      b.classList.toggle('on', on)
+      b.setAttribute('aria-pressed', on)
+      b.querySelector('.tag').textContent = on ? 'live' : hinted ? 'suggested' : ''
+    }
+    $('audioStopRow').hidden = live === 'off'
+    $('audioDeviceRow').hidden = !(live === 'device' || cfg.audioSource === 'device') || !inputs.length
+    const sel = $('selAudioDevice'), known = inputs.some(d => d.id === cfg.audioDevice)
+    sel.innerHTML = (known ? '' : `<option value="" disabled>${cfg.audioDevice ? 'Saved device not connected' : 'Choose a device…'}</option>`)
+      + inputs.map(d => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')
+    sel.value = known ? cfg.audioDevice : ''
+  }
+  function setInputs(list) { inputs = list; syncAudio() }
+  function showAudio() {
+    $('audioInput').open = true
+    $('audioInput').scrollIntoView({block: 'center'})
+  }
+  root.querySelectorAll('.p-src').forEach(b => b.addEventListener('click', () => onSound(b.dataset.src)))
+  $('bAudioStop').addEventListener('click', () => onSound('off'))
+  $('selAudioDevice').addEventListener('change', e => {
+    e.target.blur()   // so F and the other shortcuts keep working
+    onDevice(e.target.value)
+  })
 
   for (const c of CHOICES) {
     $('c_' + c.key).addEventListener('change', e => {
@@ -426,7 +472,7 @@ export function mountPanel({
   }
 
   sync()
-  return {sync, renderSamples, renderPresetList, updateMeters}
+  return {sync, syncAudio, setInputs, showAudio, renderSamples, renderPresetList, updateMeters}
 }
 
 function esc(s) {

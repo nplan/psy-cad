@@ -54,6 +54,18 @@ export const CHOICES = [
     options: [{id: 'mood', name: 'Mood (soft)'}, {id: 'club', name: 'Club (kick-locked)'}],
     hint: 'Mood: slow colour and glow. Club: whole-scene washes that flash on every kick'},
 ]
+
+// Where the music comes from: one list for the dock menu, the panel picker and ?audio=.
+// The last choice and input device are saved on this machine only, never in presets or
+// exported JSON, because a device id means nothing anywhere else.
+export const AUDIO_SOURCES = [
+  {id: 'mic', name: 'Mic', hint: 'The room, through your default microphone'},
+  {id: 'tab', name: 'Tab audio', hint: 'One tab. Chrome adds its sharing banner'},
+  {id: 'system', name: 'System audio', hint: 'Choose Entire Screen + turn on Also share system audio. No banner'},
+  {id: 'device', name: 'Input device', hint: 'Loopback, e.g. BlackHole. No sharing at all'},
+]
+const validSource = v => AUDIO_SOURCES.some(s => s.id === v)
+
 const validChoice = (c, v) => c.options.some(o => o.id === v)
 
 export const KNOB_GROUPS = [
@@ -234,6 +246,8 @@ function buildDefaults() {
     palette: 'mood',
     cadType: 'pcb3d',
     sampleId: 'wren-v',
+    audioSource: '',
+    audioDevice: '',
     layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   }
   for (const c of CHOICES) d[c.key] = c.def
@@ -353,6 +367,8 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
   if (typeof raw.palette === 'string' && PALETTES[raw.palette]) cfg.palette = raw.palette
   if (typeof raw.cadType === 'string' && CAD_TYPES.some(c => c.id === raw.cadType)) cfg.cadType = raw.cadType
   if (typeof raw.sampleId === 'string' && raw.sampleId.trim()) cfg.sampleId = raw.sampleId.trim()
+  if (validSource(raw.audioSource)) cfg.audioSource = raw.audioSource
+  if (typeof raw.audioDevice === 'string') cfg.audioDevice = raw.audioDevice.slice(0, 256)
   for (const c of CHOICES) if (validChoice(c, raw[c.key])) cfg[c.key] = raw[c.key]
   if (raw.layers && typeof raw.layers === 'object') {
     for (const k of LAYER_KEYS) if (k in raw.layers) cfg.layers[k] = !!raw.layers[k]
@@ -367,8 +383,9 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
   return cfg
 }
 
-/** Produce a clean, deterministic JSON-ready snapshot of all current settings. */
-export function serializeConfig(cfg) {
+/** Produce a clean, deterministic JSON-ready snapshot of all current settings.
+ *  local: also the audio source and device, for this browser's own saved config. */
+export function serializeConfig(cfg, {local = false} = {}) {
   const out = {
     version: CONFIG_VERSION,
     palette: cfg.palette,
@@ -376,6 +393,7 @@ export function serializeConfig(cfg) {
     sampleId: cfg.sampleId,
     layers: {},
   }
+  if (local) { out.audioSource = cfg.audioSource; out.audioDevice = cfg.audioDevice }
   for (const k of LAYER_KEYS) out.layers[k] = !!cfg.layers[k]
   for (const c of CHOICES) out[c.key] = cfg[c.key]
   for (const knob of ALL_KNOBS) out[knob.key] = +Number(cfg[knob.key]).toFixed(4)
@@ -410,6 +428,7 @@ export function loadConfig() {
   }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
   if (Q.has('sample')) cfg.sampleId = canonicalSampleId(Q.get('sample'))
+  if (validSource(Q.get('audio'))) cfg.audioSource = Q.get('audio')
   if (Q.has('layers')) {
     const on = Q.get('layers').split(',')
     for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k)
@@ -435,7 +454,7 @@ export function loadConfig() {
 }
 
 export function saveConfig(cfg) {
-  try { localStorage.setItem(LS_CFG, JSON.stringify(serializeConfig(cfg))) } catch (e) {}
+  try { localStorage.setItem(LS_CFG, JSON.stringify(serializeConfig(cfg, {local: true}))) } catch (e) {}
 }
 
 export function clearSavedConfig() {

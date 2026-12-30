@@ -2,7 +2,7 @@
 //  DEV CAPTURE (?dev=1 only) — record what the analyser hears, and what the beat tracker
 //  made of it, on one timeline.
 //
-//  WAV   the live input (tab, mic or file) before any analysis, 16-bit stereo
+//  WAV   the live input (any source) before any analysis, 16-bit stereo
 //  JSON  per rendered frame: time, BPM on the panel, coast, section, wash, lock; plus kicks
 //
 //  A separate worklet taps the source node, so the analyser and the playback path are the
@@ -85,7 +85,7 @@ export function mountDevRecorder({audio, panel, onToast}) {
   }
 
   async function start() {
-    if (!audio.ctx || !audio.node) { onToast('Start Tab, Mic or a file first'); return }
+    if (!audio.ctx || !audio.node) { onToast('Start a sound source first'); return }
     const ctx = audio.ctx
     if (!ctx.audioWorklet) { onToast('Recording needs AudioWorklet support'); return }
     if (!readyFor.has(ctx)) {
