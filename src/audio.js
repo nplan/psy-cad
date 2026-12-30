@@ -1,5 +1,5 @@
 // =====================================================================================
-//  AUDIO — file / mic / tab, low-latency analysis, tempo-locked beat clock.
+//  AUDIO — file / mic / tab / system, low-latency analysis, tempo-locked beat clock.
 //
 //  Analysis runs on the audio thread (AudioWorklet, 128-sample hop) and is stamped
 //  with the AudioContext clock, so it is not tied to requestAnimationFrame.
@@ -8,7 +8,7 @@
 //  Onsets use an adaptive median threshold. Once a tempo locks, beats are predicted
 //  on that clock. For file playback the visuals are read at
 //  currentTime - (baseLatency + outputLatency), i.e. when the speakers play the
-//  sample, instead of when the graph first sees it. Mic and tab capture are already
+//  sample, instead of when the graph first sees it. Live captures are already
 //  late relative to the room, so they are shown as soon as the packet arrives.
 //
 //  Music features for colour and brightness (src/features.js) come from a 4096-point
@@ -155,6 +155,46 @@ registerProcessor('pcbviz-analyse', PcbvizAnalyse)`
 const median = (src, n) => {
   const a = src.slice(0, n).sort((x, y) => x - y)
   return a[n >> 1] || 0
+}
+
+// Music, not a call: every voice filter off.
+const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainControl: false}
+
+async function captureDisplay(kind) {
+  const md = navigator.mediaDevices
+  if (!md || !md.getDisplayMedia) throw new Error('Tab and system audio capture are not supported in this browser — use Mic / input')
+  const opts = {video: true, audio: RAW_AUDIO, systemAudio: 'include'}
+  if (kind === 'system') {
+    Object.assign(opts, {video: {displaySurface: 'monitor'}, windowAudio: 'system', selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude'})
+    // If a window is picked, stay on this page instead of jumping to that window.
+    try {
+      const c = new CaptureController()
+      c.setFocusBehavior('focus-capturing-application')
+      opts.controller = c
+    } catch (e) {}
+  }
+  const s = await md.getDisplayMedia(opts)
+  s.getVideoTracks().forEach(t => { t.enabled = false })
+  return s
+}
+
+/** Ids of the connected audio inputs. Browsers hide them until audio input is allowed. */
+export async function inputIds() {
+  const list = await navigator.mediaDevices.enumerateDevices()
+  // Chrome's 'default' and 'communications' entries only repeat a real device.
+  return list.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+    .map(d => d.deviceId)
+}
+
+/** A capture error in plain words. */
+export function sourceError(e, kind) {
+  const name = e && e.name, display = kind === 'tab' || kind === 'system'
+  if (name === 'NotAllowedError') {
+    if (/system/i.test(e.message)) return `macOS is blocking the browser. Allow it in System Settings → Privacy & Security → ${display ? 'Screen & System Audio Recording' : 'Microphone'}`
+    return display ? 'Nothing was shared' : 'Audio input is not allowed. Allow the microphone for this page, then try again'
+  }
+  if (name === 'NotFoundError') return 'No audio input found'
+  return e && e.message || String(e)
 }
 
 export class AudioEngine {
@@ -342,21 +382,43 @@ export class AudioEngine {
     this.set('file', file.name.replace(/\.[^.]+$/, '').slice(0, 42).toUpperCase() || 'FILE')
   }
 
-  async useStream(kind) {
+  /**
+   * Live capture: 'mic' (any audio input) | 'tab' | 'system'.
+   * device is the preferred input id; the browser falls back to its default without it.
+   * current() turns false when a newer request replaced this one while a permission prompt
+   * was open; the late stream is then closed again. Returns the kind that really started
+   * (the browser's picker can return a tab for 'system'), or null if replaced.
+   */
+  async useStream(kind, {device = '', current = () => true} = {}) {
     await this.ensure()
-    const ac = {echoCancellation: false, noiseSuppression: false, autoGainControl: false}
-    let s
-    if (kind === 'mic') s = await navigator.mediaDevices.getUserMedia({audio: ac})
-    else {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Tab / system audio capture is not supported in this browser — use Mic or a file')
-      s = await navigator.mediaDevices.getDisplayMedia({video: true, audio: ac, systemAudio: 'include'})
-      s.getVideoTracks().forEach(t => t.enabled = false)
-      if (!s.getAudioTracks().length) { s.getTracks().forEach(t => t.stop()); throw new Error('No audio was shared — pick a tab and tick "Share tab audio"') }
+    const s = kind === 'tab' || kind === 'system' ? await captureDisplay(kind)
+      : await navigator.mediaDevices.getUserMedia({
+        audio: {...RAW_AUDIO, channelCount: {ideal: 2}, ...(device && {deviceId: {ideal: device}})},
+      })
+    const close = () => s.getTracks().forEach(t => t.stop())
+    if (!current()) { close(); return null }
+    const track = s.getAudioTracks()[0], video = s.getVideoTracks()[0]
+    if (!track) {
+      close()
+      throw new Error(kind === 'system'
+        ? 'No system audio came through. Pick "Entire Screen" and turn on "Also share system audio"'
+        : 'No audio was shared — pick a tab and tick "Share tab audio"')
     }
+    const surface = video && video.getSettings().displaySurface
+    if (surface) kind = surface === 'browser' ? 'tab' : 'system'
     this.stop(); this.stream = s
     this.connectSource(this.ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())))
-    s.getAudioTracks()[0].onended = () => this.useAmbient()
-    this.set(kind, kind === 'mic' ? 'MIC / LINE-IN' : 'TAB AUDIO')
+    // "Stop sharing", or an unplugged device.
+    for (const t of s.getTracks()) t.onended = () => { if (this.stream === s) this.useAmbient() }
+    this.set(kind, kind === 'mic' ? this.input().label.slice(0, 42).toUpperCase()
+      : {tab: 'TAB AUDIO', system: 'SYSTEM AUDIO'}[kind])
+    return kind
+  }
+
+  /** The device behind the live mic / input stream. */
+  input() {
+    const track = this.stream.getAudioTracks()[0]
+    return {id: track.getSettings().deviceId || '', label: track.label.replace(/^Default - /, '') || 'Mic / input'}
   }
 
   togglePlay() { if (this.el) this.el.paused ? this.el.play() : this.el.pause() }
