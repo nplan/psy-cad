@@ -33,6 +33,8 @@ Usage: node tools/inspect.mjs [options]
   --size <WxH>            render size (default 1280x720)
   --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=,
                           reactivityStyle=mood|club)
+  --render-scale <q,...>  render scale, as the adaptive scaler would set it; a list switches to the
+                          next value at every captured frame (e.g. 1,0.6), to check the change
   --reduced-motion        emulate prefers-reduced-motion: reduce
   --out <dir>             output folder (default shots/inspect-<timestamp>)
   --help
@@ -52,7 +54,7 @@ const bad = msg => { throw new UsageError(msg) }
 
 // ---- command line ----------------------------------------------------------------------
 function parseArgs(argv) {
-  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', out: null, params: []}
+  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', out: null, params: [], scales: null}
   for (let i = 0; i < argv.length; i++) {
     const eq = argv[i].startsWith('--') ? argv[i].indexOf('=') : -1
     const flag = eq > 0 ? argv[i].slice(0, eq) : argv[i]
@@ -73,6 +75,7 @@ function parseArgs(argv) {
     else if (flag === '--fps') o.fps = Number(next())
     else if (flag === '--size') o.size = next()
     else if (flag === '--out') o.out = next()
+    else if (flag === '--render-scale') o.scales = next().split(',').map(Number)
     else if (flag === '--reduced-motion') o.reducedMotion = true
     else if (flag === '--param') o.params.push(next())
     else bad(`Unknown option: ${argv[i]}`)
@@ -86,6 +89,7 @@ function parseArgs(argv) {
   if (!(o.fps > 0 && o.fps <= SIM_HZ)) bad(`--fps must be above 0 and at most ${SIM_HZ}`)
   const m = /^(\d+)x(\d+)$/i.exec(o.size)
   if (!m || +m[1] < 64 || +m[2] < 64) bad('--size must look like 1280x720')
+  if (o.scales && !o.scales.every(q => q >= 0.3 && q <= 1)) bad('--render-scale values must be between 0.3 and 1')
   if (!!o.a !== !!o.b) bad('Comparing needs two specs: --compare <A> <B>, or both --audioA and --audioB')
   if (o.a && o.audio) bad('Use either --audio or --compare, not both')
   const frames = Math.floor(o.seconds * o.fps + 1e-6)
@@ -117,7 +121,7 @@ function parseArgs(argv) {
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   return {
-    world, params, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
+    world, params, scales: o.scales, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
     out: path.resolve(o.out || path.join(ROOT, 'shots', `inspect-${stamp}`)),
     captureSteps: Array.from({length: frames}, (_, i) => Math.round((i + 1) * SIM_HZ / o.fps)),
     specs: (o.a ? [o.a, o.b] : [o.audio || 'silence']).map(s => parseAudio(s, o.seconds)),
@@ -245,8 +249,9 @@ async function run(browser, origin, opt, index, tileW) {
 
     const frames = [], tiles = []
     let done = 0
-    for (const step of opt.captureSteps) {
-      const r = await page.evaluate(captureFrame, {n: step - done, tileW})
+    for (const [i, step] of opt.captureSteps.entries()) {
+      const scale = opt.scales ? opt.scales[i % opt.scales.length] : null
+      const r = await page.evaluate(captureFrame, {n: step - done, tileW, scale})
       done = step
       for (const e of r.gl) webglErrors.push(`t=${r.frame.t.toFixed(2)}s ${e}`)
       const section = spec.sections.find(s => r.frame.t <= s.t1 + 1e-6)
@@ -261,8 +266,9 @@ async function run(browser, origin, opt, index, tileW) {
 }
 
 /** Runs in the page: step the simulation, then measure and shrink the canvas. */
-function captureFrame({n, tileW}) {
+function captureFrame({n, tileW, scale}) {
   const src = document.getElementById('c'), gl = src.getContext('webgl2'), W = src.width, H = src.height
+  if (scale) window.__viz.setRenderScale(scale)
   const t0 = performance.now()
   const frame = window.__viz.inspect.step(n)
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -289,6 +295,7 @@ function captureFrame({n, tileW}) {
     }
   }
   const total = fine.reduce((a, b) => a + b, 0)
+  if (scale) frame.renderScale = scale
   frame.meanLuma = luma / (px.length / 4) / 255
   frame.hueHistogram = Array.from({length: 12}, (_, b) => total ? fine.slice(b * 6, b * 6 + 6).reduce((a, x) => a + x, 0) / total : 0)
   let best = 0, bestV = -1
@@ -353,7 +360,7 @@ async function drawSheet({L, title, specs, runs}) {
     const tag = per > 1 ? `${'AB'[r]} ` : '', lx = x + 5 + pad, inner = tileW - 5 - 2 * pad
     const y1 = y + BAR * 0.28, y2 = y + BAR * 0.74
     font(fs, 700)
-    text(`${tag}t=${f.t.toFixed(2)}s${f.section ? ` ${f.section}` : ''}`, lx, y1, inner * 0.5, per > 1 ? TAGS[r] : '#ffffff')
+    text(`${tag}t=${f.t.toFixed(2)}s${f.renderScale ? ` scale ${f.renderScale}` : ''}${f.section ? ` ${f.section}` : ''}`, lx, y1, inner * 0.5, per > 1 ? TAGS[r] : '#ffffff')
     font(fs)
     g.textAlign = 'right'
     text(club ? `${club.section.toUpperCase()}  ${club.pairName}` : `${f.mood.key ? `${f.mood.key} ${f.mood.mode}` : 'no key'}  hue ${Math.round(f.mood.hue)}°`, x + tileW - pad, y1, inner * 0.5, '#e6e8ef')

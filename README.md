@@ -66,6 +66,16 @@ The top of the panel shows the source, BPM, frame rate, and a live mood readout:
 
 With `?dev=1` (not with `P` alone) the panel also has a **Capture** card for beat-tracking reports. *Record input* records the live tab, mic or file audio, and stopping saves it as a WAV. *Export beat JSON* saves the tracker's state for the same span: time, BPM shown, coast, section, wash, lock and kick times. Both files are made in the browser and nothing is uploaded.
 
+`?dev=1` also shows a **frame-time HUD** at the top left (`H` hides it with the rest of the UI):
+
+- `FPS`: the last 5 s, and the estimated display refresh. `FRAME`: median, 95th percentile and worst interval over the same 5 s.
+- `LONG`: frames slower than 1.5 refresh intervals in the last 60 s, and the rate per minute.
+- `GPU` / `CPU`: what one frame costs. If both are well below the refresh interval while `LONG` climbs, the drops come from outside the page.
+- `SCALE`: render scale, render size, and how often the scale has changed.
+- The strip has one bar per frame, newest on the right. Long frames are pink.
+
+The knobs:
+
 - **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
   - *Style*: Mood or Club, Club wash depth, drop strobe.
@@ -118,6 +128,18 @@ Other options: `--seconds` (6), `--fps` (2), `--size` (1280x720), `--out` (`shot
 - **Exit code**: 1 for WebGL errors, uncaught page errors or a camera that reacts to music; 2 for bad options.
 
 Key detection needs several seconds of music, so use `--seconds 12` or more to judge key and mode. The tool needs Google Chrome (or Playwright's Chromium) and `npm ci` in `tools/`. Its page hook, `src/inspect.js`, is created only with `?capture=1`.
+
+## Frame rate
+
+The render scale (`src/quality.js`) goes down only when frames are late *and* the measured GPU time fills the refresh interval for several seconds. It returns after a long calm stretch, and never changes more often than every 8 s. Changing it allocates nothing: the targets keep their full size and only a part of them is drawn. Browsers without GPU timer queries need much longer evidence.
+
+```bash
+node tools/test-quality.mjs                  # the scaler's decisions, no browser
+node tools/bench-frames.mjs                  # real-time frame pacing, quiet / loud sections
+node tools/bench-frames.mjs --worlds wren-v,mech-fenrir,mech-drawing --styles club,mood
+```
+
+The benchmark opens a real Chrome window and also measures an empty page before and after each run. If that is slow too, the browser or the system limits the frame rate and the run should be repeated. Options are listed at the top of the file. To look at a scale change, use `tools/inspect.mjs --render-scale 1,0.6`.
 
 ## Build
 

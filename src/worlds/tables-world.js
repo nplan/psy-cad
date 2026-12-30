@@ -408,8 +408,7 @@ function updateSheetValues(sh, phase, out, rowOff) {
   writeOdometer(out, rowOff + (sh.iTot + 2) * 4, tF, FX_DEC)
 }
 
-function mul4(a, b) {
-  const o = new Float32Array(16)
+function mul4(a, b, o) {
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {
       o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]
@@ -423,6 +422,9 @@ function mul4(a, b) {
 const instanceSeed = (k, s) => hash1(k * 4.17 + s * 1.31 + 0.5)
 
 const POOL_SIZE = 8
+const SPOTS_4 = [[-1.16, 0.74], [1.16, 0.74], [-1.16, -0.74], [1.16, -0.74]]
+const SPOTS_2 = [[-1.12, 0], [1.12, 0]]
+const barMat = new Float32Array(16), barModel = new Float32Array(16)
 
 export class TablesFlyWorld {
   constructor(fly) {
@@ -436,6 +438,9 @@ export class TablesFlyWorld {
       credit: 'Tables: Procedural SDF Numeric Grids',
     }
     this.stats = {}
+    this.frame = {}         // this world's copy of the shared frame values
+    this.visible = []       // pool of sheet instances, reused every frame
+    this.used = new Set()
   }
 
   async load(onStatus) {
@@ -486,12 +491,11 @@ export class TablesFlyWorld {
 
     const sheetGap = 2.55 * (cfg.tableSpacing ?? 1)
     const fogEnd = frame.fogEnd
-    const tFrame = {...frame, fogEnd, nearFade0: 0.18, nearFade1: 0.7}
+    const tFrame = Object.assign(this.frame, frame)
+    tFrame.nearFade0 = 0.18; tFrame.nearFade1 = 0.7
     const density = Math.max(0.35, Math.min(1.0, cfg.tableDensity ?? 1))
     // Sheet half-size is 1.03 × 0.66 at sc 0.58, so these spots never overlap.
-    const spots = density > 0.62
-      ? [[-1.16, 0.74], [1.16, 0.74], [-1.16, -0.74], [1.16, -0.74]]
-      : [[-1.12, 0], [1.12, 0]]
+    const spots = density > 0.62 ? SPOTS_4 : SPOTS_2
     const sc = 0.58
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     const recalc = cfg.tableRecalc ?? 0.85
@@ -501,36 +505,41 @@ export class TablesFlyWorld {
     const kMin = Math.floor((flyZ - 0.1) / sheetGap)
     const kMax = Math.floor((flyZ + fogEnd) / sheetGap)
 
-    const visible = []
-    const used = new Set()
+    const {visible, used} = this
+    let shown = 0
+    used.clear()
     for (let k = kMin; k <= kMax; k++) {
       const d = k * sheetGap
       if (d < flyZ + 0.12 || d > flyZ + fogEnd) continue
       for (let s = 0; s < spots.length; s++) {
         const sh = this.sheets[(((k * 4 + s) % POOL_SIZE) + POOL_SIZE) % POOL_SIZE]
         // Camera-relative: a sheet at flight distance d sits at view z = flyZ - d.
-        const model = mat4Plane(spots[s][0], spots[s][1], flyZ - d, 0, sc, sc, 1)
-        visible.push({sh, model, hueOff: k * 0.33 + s * 0.08, k, s})
+        const v = visible[shown] || (visible[shown] = {sh: null, model: new Float32Array(16), hueOff: 0, k: 0, s: 0})
+        mat4Plane(spots[s][0], spots[s][1], flyZ - d, 0, sc, sc, 1, v.model)
+        v.sh = sh; v.hueOff = k * 0.33 + s * 0.08; v.k = k; v.s = s
+        shown++
         used.add(sh)
       }
     }
-    if (!visible.length) return
+    if (!shown) return
 
     // Pass 1: backing quads and live sparklines, then each sheet's recalc progress strip.
     const pQuad = this.fly.progQuad
     this.fly.bindCommon(pQuad, tFrame)
     if (pQuad.u.uAnim) gl.uniform1f(pQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
-    for (const v of visible) {
+    for (let i = 0; i < shown; i++) {
+      const v = visible[i]
       gl.uniformMatrix4fv(pQuad.u.uModel, false, v.model)
       gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.quads.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
     }
     gl.bindVertexArray(this.marker.vao)
-    for (const v of visible) {
+    for (let i = 0; i < shown; i++) {
+      const v = visible[i]
       const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + instanceSeed(v.k, v.s) * TAU)
-      const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
-      gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
+      const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1, barMat)
+      gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar, barModel))
       gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
     }
@@ -538,7 +547,8 @@ export class TablesFlyWorld {
     // Pass 2: gridlines and the double totals rule
     const pLine = this.fly.progLine
     this.fly.bindCommon(pLine, tFrame)
-    for (const v of visible) {
+    for (let i = 0; i < shown; i++) {
+      const v = visible[i]
       gl.uniformMatrix4fv(pLine.u.uModel, false, v.model)
       gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.lines.vao)
@@ -551,7 +561,8 @@ export class TablesFlyWorld {
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.atlasTex)
     gl.uniform1i(pGlyph.u.uAtlas, 0)
-    for (const v of visible) {
+    for (let i = 0; i < shown; i++) {
+      const v = visible[i]
       gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
       gl.uniform1f(pGlyph.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.bindVertexArray(v.sh.glyphs.vao)
@@ -567,7 +578,8 @@ export class TablesFlyWorld {
     this.fly.bindCommon(pDigit, tFrame)
     gl.uniform1i(pDigit.u.uAtlas, 0)
     gl.uniform1i(pDigit.u.uVals, 1)
-    for (const v of visible) {
+    for (let i = 0; i < shown; i++) {
+      const v = visible[i]
       gl.uniformMatrix4fv(pDigit.u.uModel, false, v.model)
       gl.uniform1f(pDigit.u.uHue, wrapPhase(frame.hue + v.hueOff))
       gl.uniform1i(pDigit.u.uSheetRow, v.sh.row)

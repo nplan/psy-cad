@@ -88,7 +88,7 @@ export function createInspector({audio, state, stepFrame}) {
       block = new Float32Array(QUANTUM)
       clock = {currentTime: 0, sampleRate, state: 'running'}
       analyser = new ManualAnalyser(ANALYSER_N)
-      processor = makeProcessor(sampleRate, p => audio.onPacket({...p, t: p.t + blocks * QUANTUM / rate}))
+      processor = makeProcessor(sampleRate, a => audio.onBatch(a, blocks * QUANTUM / rate))
       audio.attachManual(clock, analyser)
     },
 

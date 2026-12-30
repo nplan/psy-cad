@@ -64,7 +64,7 @@ export class MechFlyWorld {
     this.rollPhase = 0
     this.breathePhase = 0
     this.model = new Float32Array(16)
-    this.last = null    // last frame's layout, for tests (__viz.world().last)
+    this.layout = {n: 0, at: [], scale: 0, zStep: 0, partR: 0, part: 0}   // last frame's layout, see `last`
   }
 
   async load(onStatus) {
@@ -88,6 +88,12 @@ export class MechFlyWorld {
       source: this.spec.credit,
     }
     this.ready = true
+  }
+
+  /** Last frame's layout, for tests (__viz.world().last). Built only when asked for. */
+  get last() {
+    const {n, at, scale, zStep, partR, part} = this.layout
+    return {scale, zStep, partR, part, drawn: at.slice(0, n).map(d => ({k: d.k, dist: +d.dist.toFixed(3), count: d.count}))}
   }
 
   render(ctx) {
@@ -139,7 +145,8 @@ export class MechFlyWorld {
     gl.uniform1f(u.uPartShell, this.radius)
     gl.uniform2f(u.uPartReach, reachAhead, reachBehind)
     gl.bindVertexArray(this.vao.vao)
-    const drawn = []
+    const layout = this.layout
+    layout.n = 0
     for (let k = kMin; k <= kMax; k++) {
       const dist = k * zStep - flyZ          // flight distance from the camera to the module centre
       if (dist < -behind || dist > ahead) continue
@@ -157,10 +164,12 @@ export class MechFlyWorld {
       const lod = 1 - 0.55 * smooth(lenW * 1.2, fogEnd * 0.95, dist)
       const count = Math.max(1, Math.floor(n * density * lod))
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count)
-      drawn.push({k, dist: +dist.toFixed(3), count})
+      const d = layout.at[layout.n] || (layout.at[layout.n] = {k: 0, dist: 0, count: 0})
+      d.k = k; d.dist = dist; d.count = count
+      layout.n++
     }
     gl.uniform1f(u.uExplode, 0)
     gl.uniform1f(u.uPartR, 0)
-    this.last = {scale, zStep, partR, part, drawn}
+    layout.scale = scale; layout.zStep = zStep; layout.partR = partR; layout.part = part
   }
 }

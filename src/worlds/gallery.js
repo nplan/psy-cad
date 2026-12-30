@@ -7,6 +7,8 @@
 //  Placement depends on flight distance only.
 // =====================================================================================
 
+import {mat4Set} from '../fly3d.js'
+
 export const LANE = 0.32          // clear half-width of the flight lane (world units)
 const YAW = 0.26                  // turn toward the lane (rad)
 const RISE = [0.2, -0.16, -0.22, 0.18, 0.02, 0.04]
@@ -38,8 +40,9 @@ export function gallerySlots(flyZ, fogEnd, gap, halfW) {
   return out
 }
 
-/** model · T(x, y, z) · S(sx, sy): place a unit marker on a panel. */
-export function placeOn(m, x, y, z, sx, sy, out = new Float32Array(16)) {
+const placed = new Float32Array(16)
+/** model · T(x, y, z) · S(sx, sy): place a unit marker on a panel. Without `out` the result is valid until the next call. */
+export function placeOn(m, x, y, z, sx, sy, out = placed) {
   for (let i = 0; i < 4; i++) {
     out[i] = m[i] * sx
     out[4 + i] = m[4 + i] * sy
@@ -55,10 +58,14 @@ export const galleryFrame = frame => {
   return {...frame, fogEnd, fogStart: fogEnd * 0.34, nearFade0: 0.16, nearFade1: 0.6}
 }
 
-/** Stacked sheets dissolve before the camera reaches them, so a sheet never splits around the view. */
+const stacked = {}
+/** Stacked sheets dissolve before the camera reaches them, so a sheet never splits around the view. Reused result. */
 export const stackFrame = frame => {
-  const fogEnd = frame.fogEnd * 1.5
-  return {...frame, fogEnd, fogStart: fogEnd * 0.42, nearFade0: 1.15, nearFade1: 2.05}
+  const f = Object.assign(stacked, frame)
+  f.fogEnd = frame.fogEnd * 1.5
+  f.fogStart = f.fogEnd * 0.42
+  f.nearFade0 = 1.15; f.nearFade1 = 2.05
+  return f
 }
 
 /** Darken everything already drawn behind a panel. `quad` is a unit quad VAO of shape 5. */
@@ -83,19 +90,25 @@ const STACK_ROLL = [0.0, 0.045, -0.035, 0.025, -0.05, 0.03]
 const STACK_YAW = [0.0, -0.05, 0.04, -0.03, 0.055, -0.035]
 export const STACK_GAP = 2.7
 
+const slots = {n: 0, at: []}
+/** Visible sheets, far to near: {n, at: [{k, dist, side, model}]}. Reused result: valid until the next call. */
 export function stackSlots(flyZ, fogEnd, gap) {
-  const out = []
+  let n = 0
   for (let k = Math.ceil((flyZ + fogEnd) / gap); k * gap > flyZ - 1.4; k--) {
     const dist = k * gap - flyZ
     const i = mod(k, STACK_X.length)
     const yaw = STACK_YAW[i], roll = STACK_ROLL[i]
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cr = Math.cos(roll), sr = Math.sin(roll)
-    out.push({k, dist, side: 0, model: new Float32Array([
+    const s = slots.at[n] || (slots.at[n] = {k: 0, dist: 0, side: 0, model: new Float32Array(16)})
+    s.k = k; s.dist = dist
+    mat4Set(s.model,
       cy * cr, sr, -sy * cr, 0,
       -cy * sr, cr, sy * sr, 0,
       sy, 0, cy, 0,
       STACK_X[i], STACK_Y[i], -dist, 1,
-    ])})
+    )
+    n++
   }
-  return out
+  slots.n = n
+  return slots
 }

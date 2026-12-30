@@ -56,6 +56,7 @@ export class PulseTracker {
     this.low = new Float64Array(BINS)
     this.lowN = new Float64Array(BINS)
     this.hard = new Float64Array(BINS)
+    this.now = {bpm: 0, phase: 0, conf: 0, weak: true}
     this.reset()
   }
 
@@ -249,10 +250,11 @@ export class PulseTracker {
     if (wrap(F, ni) > 1.35 * mean) this.anchor += place(ni) * 0.2
   }
 
-  /** State at time t: {bpm, phase 0..1 since the last beat, conf, weak}. */
+  /** State at time t: {bpm, phase 0..1 since the last beat, conf, weak}. The object is reused. */
   read(t) {
-    if (!(this.bpm > 0)) return {bpm: 0, phase: 0, conf: this.conf, weak: true}
-    const ph = (t - this.anchor) * this.bpm / 60
-    return {bpm: this.bpm, phase: ph - Math.floor(ph), conf: this.conf, weak: this.conf <= PULSE.keep}
+    const o = this.now, on = this.bpm > 0
+    const ph = on ? (t - this.anchor) * this.bpm / 60 : 0
+    o.bpm = on ? this.bpm : 0; o.phase = ph - Math.floor(ph); o.conf = this.conf; o.weak = !on || this.conf <= PULSE.keep
+    return o
   }
 }

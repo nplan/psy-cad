@@ -65,18 +65,25 @@ const TAU_JS = Math.PI * 2
 export const wrapPhase = x => x - Math.floor(x / TAU_JS) * TAU_JS
 
 // ---- Column-major 4x4 matrix math for WebGL2 ----
-export function mat4Perspective(fovRad, aspect, near, far) {
+// Every function writes into `out`. Per-frame callers pass a matrix they keep.
+export function mat4Set(o, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) {
+  o[0] = a0; o[1] = a1; o[2] = a2; o[3] = a3; o[4] = a4; o[5] = a5; o[6] = a6; o[7] = a7
+  o[8] = a8; o[9] = a9; o[10] = a10; o[11] = a11; o[12] = a12; o[13] = a13; o[14] = a14; o[15] = a15
+  return o
+}
+
+export function mat4Perspective(fovRad, aspect, near, far, out = new Float32Array(16)) {
   const f = 1.0 / Math.tan(fovRad * 0.5)
   const nf = 1.0 / (near - far)
-  return new Float32Array([
+  return mat4Set(out,
     f / aspect, 0, 0, 0,
     0, f, 0, 0,
     0, 0, (far + near) * nf, -1,
     0, 0, 2 * far * near * nf, 0,
-  ])
+  )
 }
 
-export function mat4LookAt(eye, target, up) {
+export function mat4LookAt(eye, target, up, out = new Float32Array(16)) {
   let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2]
   let zl = Math.hypot(zx, zy, zz) || 1
   zx /= zl; zy /= zl; zz /= zl
@@ -91,7 +98,7 @@ export function mat4LookAt(eye, target, up) {
   const yy = zz * xx - zx * xz
   const yz = zx * xy - zy * xx
 
-  return new Float32Array([
+  return mat4Set(out,
     xx, yx, zx, 0,
     xy, yy, zy, 0,
     xz, yz, zz, 0,
@@ -99,18 +106,18 @@ export function mat4LookAt(eye, target, up) {
     -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
     -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
     1,
-  ])
+  )
 }
 
 /** Build a 2D-plane-in-3D model matrix: flipX/Y, rotateZ, translate (tx, ty, tz), scale (sx, sy, sz) */
-export function mat4Plane(tx, ty, tz, rotZ = 0, sx = 1, sy = 1, sz = 1) {
+export function mat4Plane(tx, ty, tz, rotZ = 0, sx = 1, sy = 1, sz = 1, out = new Float32Array(16)) {
   const c = Math.cos(rotZ), s = Math.sin(rotZ)
-  return new Float32Array([
+  return mat4Set(out,
     c * sx, s * sx, 0, 0,
     -s * sy, c * sy, 0, 0,
     0, 0, sz, 0,
     tx, ty, tz, 1,
-  ])
+  )
 }
 
 // =====================================================================================

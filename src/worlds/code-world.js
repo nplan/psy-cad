@@ -135,7 +135,7 @@ export class CodeFlyWorld {
     this.stats = {}
     this.clock = 0          // typing clock in characters (integrated dt x typing speed)
     this.born = new Map()   // pane index -> clock value at which its document starts
-    this.last = null        // last frame's layout, for tests (__viz.world().last)
+    this.layout = {n: 0, at: []}   // last frame's layout, see `last`
     this.meta = {id: 'code', name: 'Editor Panes', credit: 'Code: Psy-CAD source and flight computer firmware'}
   }
 
@@ -150,32 +150,43 @@ export class CodeFlyWorld {
     this.ready = true
   }
 
+  /** Last frame's layout, for tests (__viz.world().last). Built only when asked for. */
+  get last() {
+    return {drawn: this.layout.at.slice(0, this.layout.n).map(d => ({
+      k: d.k, dist: +d.dist.toFixed(3), side: d.side, name: d.name, pen: +d.pen.toFixed(2), scroll: +d.scroll.toFixed(4),
+    }))}
+  }
+
+  draw(prog, vao, model, hue, alpha = 1) {
+    const {gl} = this.fly
+    gl.uniformMatrix4fv(prog.u.uModel, false, model)
+    gl.uniform1f(prog.u.uHue, hue)
+    gl.uniform1f(prog.u.uAlphaMul, alpha)
+    gl.bindVertexArray(vao.vao)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
+  }
+
   render(ctx) {
     if (!this.ready) return
-    const {fly} = this, {gl} = fly
+    const {fly, layout} = this, {gl} = fly
     const {cfg, flyZ, frame} = ctx
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     this.clock += dt * RATE * (cfg.codeSpeed ?? 1)
 
     const f = stackFrame(frame)
     const slots = stackSlots(flyZ, f.fogEnd, STACK_GAP * (cfg.codeSpacing ?? 1))
-    const seen = new Set(slots.map(s => s.k))
-    for (const k of this.born.keys()) if (!seen.has(k)) this.born.delete(k)
+    // Visible panes are one unbroken run of k, far to near.
+    const kFar = slots.n ? slots.at[0].k : -Infinity, kNear = slots.n ? slots.at[slots.n - 1].k : Infinity
+    for (const k of this.born.keys()) if (k > kFar || k < kNear) this.born.delete(k)
 
     const {progLine, progQuad, progGlyph} = fly
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
-    for (const p of [progQuad, progLine, progGlyph]) fly.bindCommon(p, f)
+    fly.bindCommon(progQuad, f); fly.bindCommon(progLine, f); fly.bindCommon(progGlyph, f)
     gl.uniform1i(progGlyph.u.uAtlas, 0)
-    const draw = (prog, vao, model, hue, alpha = 1) => {
-      gl.uniformMatrix4fv(prog.u.uModel, false, model)
-      gl.uniform1f(prog.u.uHue, hue)
-      gl.uniform1f(prog.u.uAlphaMul, alpha)
-      gl.bindVertexArray(vao.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
-    }
-    const drawn = []
-    for (const s of slots) {
+    layout.n = slots.n
+    for (let i = 0; i < slots.n; i++) {
+      const s = slots.at[i]
       const doc = this.docs[((s.k % this.docs.length) + this.docs.length) % this.docs.length]
       // A pane enters with half a screen already written, and has been typing since.
       if (!this.born.has(s.k)) {
@@ -192,37 +203,37 @@ export class CodeFlyWorld {
 
       gl.useProgram(progQuad.p)
       occlude(gl, progQuad, this.backing, s.model)
-      draw(progQuad, doc.tint, s.model, hue)
+      this.draw(progQuad, doc.tint, s.model, hue)
       // Soft highlight on the line being written, and its place in the minimap.
       const yLine = BODY_TOP - (Math.min(line, doc.starts.length - 1.5) + 0.5) * PITCH + scroll
       const cx = (GUTTER - MAP_W) / 2
-      draw(progQuad, this.bar, placeOn(s.model, cx, yLine, -0.001, HALF_W - (GUTTER + MAP_W) / 2, PITCH * 0.55), hue, 0.075 * fade)
+      this.draw(progQuad, this.bar, placeOn(s.model, cx, yLine, -0.001, HALF_W - (GUTTER + MAP_W) / 2, PITCH * 0.55), hue, 0.075 * fade)
       const win = Math.min(ROWS, doc.starts.length - 1) * doc.mapPitch
-      draw(progQuad, this.bar, placeOn(s.model, HALF_W - MAP_W / 2, BODY_TOP - scroll / PITCH * doc.mapPitch - win / 2, -0.001, MAP_W / 2, win / 2), hue, 0.08)
+      this.draw(progQuad, this.bar, placeOn(s.model, HALF_W - MAP_W / 2, BODY_TOP - scroll / PITCH * doc.mapPitch - win / 2, -0.001, MAP_W / 2, win / 2), hue, 0.08)
       if (doc.bands) {
         gl.uniform2f(progQuad.u.uPen, pen, TIP)
         gl.uniform4f(progQuad.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
-        draw(progQuad, doc.bands, s.model, hue, fade)
+        this.draw(progQuad, doc.bands, s.model, hue, fade)
         gl.uniform2f(progQuad.u.uPen, 0, 0)
         gl.uniform4f(progQuad.u.uScroll, 0, 0, 0, 0)
       }
 
       gl.useProgram(progLine.p)
       gl.uniform2f(progLine.u.uPen, 0, 0)
-      draw(progLine, doc.frame, s.model, hue, INK)
+      this.draw(progLine, doc.frame, s.model, hue, INK)
       gl.uniform2f(progLine.u.uPen, pen, TIP)
-      draw(progLine, doc.map, s.model, hue, fade)
+      this.draw(progLine, doc.map, s.model, hue, fade)
 
       gl.useProgram(progGlyph.p)
       gl.uniform2f(progGlyph.u.uPen, 0, 0)
       gl.uniform4f(progGlyph.u.uScroll, 0, 0, 0, 0)
-      draw(progGlyph, doc.chrome, s.model, hue)
+      this.draw(progGlyph, doc.chrome, s.model, hue)
       gl.uniform2f(progGlyph.u.uPen, pen, TIP)
       gl.uniform4f(progGlyph.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
-      draw(progGlyph, doc.body, s.model, hue, fade * INK)
-      drawn.push({k: s.k, dist: +s.dist.toFixed(3), side: s.side, name: doc.name, pen: +pen.toFixed(2), scroll: +scroll.toFixed(4)})
+      this.draw(progGlyph, doc.body, s.model, hue, fade * INK)
+      const d = layout.at[i] || (layout.at[i] = {k: 0, dist: 0, side: 0, name: '', pen: 0, scroll: 0})
+      d.k = s.k; d.dist = s.dist; d.side = s.side; d.name = doc.name; d.pen = pen; d.scroll = scroll
     }
     gl.bindTexture(gl.TEXTURE_2D, null)
-    this.last = {drawn}
   }
 }

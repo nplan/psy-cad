@@ -9,7 +9,9 @@
 //  camera-relative (eye at z = 0).
 // =====================================================================================
 import {AudioEngine} from './audio.js'
-import {Scene} from './scene.js'
+import {Scene, GpuTimer} from './scene.js'
+import {QualityGovernor} from './quality.js'
+import {mountDevHud} from './devhud.js'
 import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
 import {PcbFlyWorld} from './worlds/pcb-world.js'
 import {MechFlyWorld} from './worlds/mech-world.js'
@@ -26,6 +28,7 @@ import {mountDevRecorder} from './devrec.js'
 
 const Q = new URLSearchParams(location.search)
 const CAPTURE = Q.get('capture') === '1'
+const DEV = Q.get('dev') === '1'
 const $ = id => document.getElementById(id)
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 const lerp = (a, b, k) => a + (b - a) * k
@@ -109,6 +112,7 @@ async function activateEntry(entry, {fast = false} = {}) {
     loader(`LOADING ${entry.name.toUpperCase()}`)
     await entry.world.load(m => loader(`${entry.name.toUpperCase()} · ${m}`))
     scene.clearFeedback()
+    governor.restart()
     S.flyZ = 0.4
     board = {...entry}
     cfg.cadType = entry.type
@@ -157,6 +161,7 @@ function updateCredit() {
 }
 
 let pal = null
+let roles = []   // the theme's six role colours
 let accentKey = ''
 function setAccent(a, b) {
   const key = a + b
@@ -173,6 +178,7 @@ function applyPalette(id) {
   const p = PALETTES[cfg.palette]
   pal = {mood: !!p.mood}
   for (const k in p) if (k !== 'mood') pal[k] = hex3(p[k])
+  roles = [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]
   setAccent(p.topB, p.botB)
   if (dock) dock.set('theme', cfg.palette)
 }
@@ -206,13 +212,18 @@ const HALO_HOLD = 0.03
 const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function screenAspect() {
-  if (scene && scene.RW > 0 && scene.RH > 0) return scene.RW / scene.RH
+  if (scene && scene.W > 0 && scene.H > 0) return scene.W / scene.H
   return Math.max(0.25, innerWidth / Math.max(1, innerHeight))
 }
 
 let audioRecorder = null
 let audioOverride = null
 let devRec = null   // input recorder, ?dev=1 only
+
+// Per-frame argument and result objects, reused so a frame leaves no garbage behind.
+const moodOpts = {drive: 0, amount: 1, speed: 1, drift: 0.22, range: 1}
+const clubOpts = {feat: null, kickAges: null, envPulse: null, live: 0, wash: 1, strobe: 0, reduced: reducedMotion, theme: null}
+const tick = {raw: null, drive: 0, kick: 0, halo: 0, energy: 0, mood: null, dt: 0}
 
 function update(dt, audioDt = dt) {
   S.t += dt
@@ -231,13 +242,12 @@ function update(dt, audioDt = dt) {
 
   // Mood engine: key / valence / arousal -> hue on the joyful arc (springs, clamped,
   // never wraps), continuous loudness level, 3 band groups. Colour and light only.
-  const mood = S.mood = moodDirector.step(raw.feat || null, dt, {
-    drive: gain01 > 0 ? clamp(raw.drive, 0, 1) : 0,
-    amount: cfg.moodAmount ?? 1,
-    speed: cfg.moodSpeed ?? 1,
-    drift: cfg.hueDrift ?? 0.22,
-    range: cfg.moodRange ?? 1,
-  })
+  moodOpts.drive = gain01 > 0 ? clamp(raw.drive, 0, 1) : 0
+  moodOpts.amount = cfg.moodAmount ?? 1
+  moodOpts.speed = cfg.moodSpeed ?? 1
+  moodOpts.drift = cfg.hueDrift ?? 0.22
+  moodOpts.range = cfg.moodRange ?? 1
+  const mood = S.mood = moodDirector.step(raw.feat || null, dt, moodOpts)
   // Band react: per-role line weight around 1 (exactly 1 in silence, about ±20% at 1.0).
   const br = clamp(cfg.bandReact ?? 1, 0, 2) * Math.min(1, gain01)
   for (let i = 0; i < 3; i++) S.bands[i] = 1 + br * 0.4 * (mood.bands[i] - 0.5)
@@ -255,10 +265,11 @@ function update(dt, audioDt = dt) {
   // Club style: kicks, sections and palette pairs. Colour and light only.
   if (cfg.reactivityStyle === 'club') {
     if (!S.club) clubDirector.reset()
-    S.club = clubDirector.step(audioDt, {
-      feat: raw.feat, kickAges: raw.kickAges, envPulse: raw.pulse, live: gain01 > 0 ? raw.drive : 0,
-      wash: cfg.clubWash, strobe: cfg.clubStrobe, reduced: reducedMotion, theme: pal.mood ? null : themeRoles(),
-    })
+    clubOpts.feat = raw.feat; clubOpts.kickAges = raw.kickAges; clubOpts.envPulse = raw.pulse
+    clubOpts.live = gain01 > 0 ? raw.drive : 0
+    clubOpts.wash = cfg.clubWash; clubOpts.strobe = cfg.clubStrobe
+    clubOpts.theme = pal.mood ? null : roles
+    S.club = clubDirector.step(audioDt, clubOpts)
   } else S.club = null
   if (devRec) devRec.frame(raw, S.club)
 
@@ -295,13 +306,23 @@ function update(dt, audioDt = dt) {
 
   S.boardFade += (S.boardFadeTarget - S.boardFade) * clamp(dt * (S.boardFadeTarget > S.boardFade ? 2.2 : 5.0), 0, 1)
   S.dt = dt
-  return {raw, drive, kick, halo, energy, mood, dt}
+  tick.raw = raw; tick.drive = drive; tick.kick = kick; tick.halo = halo
+  tick.energy = energy; tick.mood = mood; tick.dt = dt
+  return tick
 }
 
 const moodDirector = new MoodDirector()
 const clubDirector = new ClubDirector()
-const themeRoles = () => [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]
 let accentTick = 0
+const tintA = [0, 0, 0], tintB = [0, 0, 0], tintC = [0, 0, 0]
+const eye = [0, 0, 0], look = [0, 0, -4.5], up = [0, 1, 0]
+const post = {}, trailU = {}
+const frame3d = {view: new Float32Array(16), proj: new Float32Array(16), nearFade0: 0.12, nearFade1: 0.52, bands: S.bands}
+const worldCtx = {cfg, frame: frame3d, flyZ: 0, camX: 0, camY: 0, time: 0, dt: 0, kick: 0, drive: 0}
+const drawWorld = (w, h) => {
+  frame3d.w = w; frame3d.h = h
+  board.world.render(worldCtx)
+}
 
 function render(a) {
   if (!board) return
@@ -311,7 +332,7 @@ function render(a) {
   const bright = clamp(cfg.musicBright ?? 0.7, 0, 1.5)
   const loudPush = bright * 0.4 * (mood.level - 0.4 * mood.live) * Math.min(1, clamp(cfg.audioGain, 0, 1.5))
   const club = S.club
-  const [clubLight, clubHaze] = CLUB_LIGHT[board.type] || CLUB_LIGHT.pcb3d
+  const clubSet = CLUB_LIGHT[board.type] || CLUB_LIGHT.pcb3d, clubLight = clubSet[0], clubHaze = clubSet[1]
   const intensity = 0.92 * (club ? club.gain * lerp(1, clubLight, club.wash) : 1 + loudPush)
   const moodAmt = clamp(cfg.moodAmount ?? 1, 0, 1)
 
@@ -326,12 +347,12 @@ function render(a) {
     // Everything follows the mood position on the chosen range (1 = joyful arc).
     S.moodCols = moodColors(mood.hue, mood.chroma, mood.arousal, S.moodCols, mood.range)
     colors = S.moodCols
-    trailTint = arcColor(mood.hue, 0.1, mood.chroma, 0.68, mood.range)
-    fringeA = arcColor(mood.hue, -0.3, mood.chroma, 0.62, mood.range)
-    fringeB = arcColor(mood.hue, 0.3, mood.chroma, 0.74, mood.range)
+    trailTint = arcColor(mood.hue, 0.1, mood.chroma, 0.68, mood.range, tintA)
+    fringeA = arcColor(mood.hue, -0.3, mood.chroma, 0.62, mood.range, tintB)
+    fringeB = arcColor(mood.hue, 0.3, mood.chroma, 0.74, mood.range, tintC)
     if ((++accentTick % 20) === 0) setAccent(cssRgb(colors[1]), cssRgb(colors[3]))
   } else {
-    colors = themeRoles()
+    colors = roles
     trailTint = pal.botB
     fringeA = pal.topA
     fringeB = pal.botB
@@ -339,21 +360,19 @@ function render(a) {
 
   S.colors = colors
 
-  const post = {
-    uHaze: club ? club.haze * clubHaze : 0,
-    uChroma: cfg.chroma * 0.45,
-    uFringeA: fringeA,
-    uFringeB: fringeB,
-    uExposure: cfg.exposure,
-    uSaturation: cfg.saturation,
-    uTime: wrap(S.t, 1000),
-    uGlitch: S.glitch,
-    uHalo: club ? club.wash : Math.min(1.0, halo),
-    uBloom: cfg.bloom,
-    uBloomThr: cfg.bloomThreshold,
-    uGrain: cfg.grain,
-    uVignette: cfg.vignette,
-  }
+  post.uHaze = club ? club.haze * clubHaze : 0
+  post.uChroma = cfg.chroma * 0.45
+  post.uFringeA = fringeA
+  post.uFringeB = fringeB
+  post.uExposure = cfg.exposure
+  post.uSaturation = cfg.saturation
+  post.uTime = wrap(S.t, 1000)
+  post.uGlitch = S.glitch
+  post.uHalo = club ? club.wash : Math.min(1.0, halo)
+  post.uBloom = cfg.bloom
+  post.uBloomThr = cfg.bloomThreshold
+  post.uGrain = cfg.grain
+  post.uVignette = cfg.vignette
 
   const sA = screenAspect()
   const isTables = board.type === 'tables'
@@ -365,156 +384,120 @@ function render(a) {
   const lookX = Math.sin(S.swayPhase + 0.45) * swayScale * 0.72
   const lookY = Math.cos((S.swayPhase + 0.45) * 0.73) * swayScale * 0.48
   const bank = Math.sin(S.rollPhase) * 0.18 * cfg.flyRoll
-  const up = [Math.sin(bank), Math.cos(bank), 0]
+  up[0] = Math.sin(bank); up[1] = Math.cos(bank)
   const fovRad = clamp(cfg.flyFov, 32, 98) * Math.PI / 180
   if (CAPTURE) S.cam = {pos: [camX, camY, S.flyZ], look: [lookX, lookY], bank, fov: fovRad}
   // Camera-relative rendering: the eye stays at z = 0 and every world places its
   // geometry at (worldZ - cameraZ), computed in JS doubles. Float32 vertex maths on
   // the GPU then never sees large coordinates, so hours of flight cannot jitter.
-  const view = mat4LookAt([camX, camY, 0], [lookX, lookY, -4.5], up)
-  const proj = mat4Perspective(fovRad, sA, 0.05, 120.0)
+  eye[0] = camX; eye[1] = camY
+  look[0] = lookX; look[1] = lookY
+  const f = frame3d
+  mat4LookAt(eye, look, up, f.view)
+  mat4Perspective(fovRad, sA, 0.05, 120.0, f.proj)
 
   // The rocket interior is a long tunnel: deeper fog so the next stages show ahead.
   const baseFogEnd = isMech ? 8.6 : isTables ? 7.4 : 7.8
   const fogEnd = baseFogEnd / Math.max(0.25, cfg.flyFog)
-  const frame = {
-    view, proj, w: scene.RW, h: scene.RH,
-    lineWidth: cfg.flyLineWidth,
-    // Livelier music glows a touch more, calmer music a touch less.
-    glow: cfg.flyGlow * (1 + 0.25 * mood.live * moodAmt * (mood.arousal - 0.4)),
-    bands: S.bands,
-    fogStart: fogEnd * (isTables ? 0.12 : 0.18),
-    fogEnd,
-    nearFade0: 0.12,
-    nearFade1: 0.52,
-    // Colour patterns that follow world z add this back; small float error there is invisible.
-    zOrigin: -S.flyZ,
-    hue: wrap(cfg.hueShift + S.hue, TAU),
-    beatPhase: club ? club.kickAge / clubDirector.period : raw.beatPhase,
-    // Wrapped on an even period so the 2-beat travelling wave and hashes stay continuous
-    beatTotal: wrap(S.beatTotal, 1024),
-    beatN: wrap(club ? club.kickN : raw.beatCount || 0, 1024),
-    drive: S.smoothDrive,
-    kick: club ? club.wash : Math.min(1.0, halo),
-    beatWave: cfg.musicGlow ?? 0,
-    pulseCap: cfg.pulseCap ?? 0.62,
-    colors,
-  }
+  f.lineWidth = cfg.flyLineWidth
+  // Livelier music glows a touch more, calmer music a touch less.
+  f.glow = cfg.flyGlow * (1 + 0.25 * mood.live * moodAmt * (mood.arousal - 0.4))
+  f.fogStart = fogEnd * (isTables ? 0.12 : 0.18)
+  f.fogEnd = fogEnd
+  // Colour patterns that follow world z add this back; small float error there is invisible.
+  f.zOrigin = -S.flyZ
+  f.hue = wrap(cfg.hueShift + S.hue, TAU)
+  f.beatPhase = club ? club.kickAge / clubDirector.period : raw.beatPhase
+  // Wrapped on an even period so the 2-beat travelling wave and hashes stay continuous
+  f.beatTotal = wrap(S.beatTotal, 1024)
+  f.beatN = wrap(club ? club.kickN : raw.beatCount || 0, 1024)
+  f.drive = S.smoothDrive
+  f.kick = club ? club.wash : Math.min(1.0, halo)
+  f.beatWave = cfg.musicGlow ?? 0
+  f.pulseCap = cfg.pulseCap ?? 0.62
+  f.colors = colors
   // Trails decay per second, not per frame: 120 Hz ProMotion matches 60 Hz.
   const frames60 = clamp(dt, 0, 0.1) * 60
   // Small text smears easily, so the reading worlds keep only a hint of the trail.
   const decay60 = clamp(cfg.trails * 0.88, 0, 0.88) * (isGallery ? 0.3 : 1)
-  const trailU = {
-    uDecay: Math.pow(decay60, frames60),
-    uTrailShift: 1 - Math.pow(1 - clamp(cfg.trailShift, 0, 0.99), frames60),
-    uTrailTint: trailTint,
-    uIntensity: intensity,
-    uBoardFade: S.boardFade,
-  }
-  scene.render3D((w, h) => {
-    frame.w = w; frame.h = h
-    board.world.render({
-      cfg, flyZ: S.flyZ, camX, camY, time: S.t, dt,
-      kick: halo, drive: S.smoothDrive, frame,
-    })
-  }, trailU, post)
+  trailU.uDecay = Math.pow(decay60, frames60)
+  trailU.uTrailShift = 1 - Math.pow(1 - clamp(cfg.trailShift, 0, 0.99), frames60)
+  trailU.uTrailTint = trailTint
+  trailU.uIntensity = intensity
+  trailU.uBoardFade = S.boardFade
+
+  worldCtx.flyZ = S.flyZ; worldCtx.camX = camX; worldCtx.camY = camY
+  worldCtx.time = S.t; worldCtx.dt = dt
+  worldCtx.kick = halo; worldCtx.drive = S.smoothDrive
+  // The haze blur runs in every Club frame, however faint the haze is, and never in Mood.
+  scene.render3D(drawWorld, trailU, post, !!club)
 }
 
 const canvas = $('c')
 let scene
 let fly3d
-let quality = 1
+let gpuTimer = null
+let hud = null        // frame-time display, ?dev=1 only
 let renderHeld = false
 
 // Render resolution: up to DPR 2 (Retina) and ~3.5 MP, then the adaptive scaler.
 const MAX_DPR = 2
 const MAX_PIXELS = 3.5e6
-const Q_MIN = 0.55
+const governor = new QualityGovernor()
 
+/** Full-resolution size for the current window. The render scale is separate (scene.setScale). */
 function resize() {
   const dpr = CAPTURE ? 1 : Math.min(window.devicePixelRatio || 1, MAX_DPR)
-  let w = Math.max(2, Math.round(innerWidth * dpr * quality))
-  let h = Math.max(2, Math.round(innerHeight * dpr * quality))
+  let w = Math.max(2, Math.round(innerWidth * dpr))
+  let h = Math.max(2, Math.round(innerHeight * dpr))
   const ar = w * h
   if (ar > MAX_PIXELS) { const k = Math.sqrt(MAX_PIXELS / ar); w = Math.round(w * k); h = Math.round(h * k) }
   scene.resize(w, h)
+  governor.restart()
 }
+// A window being dragged fires many events; resize at most once per frame.
+let resizeDue = false
 
-// Adaptive quality. rAF is vsync-locked, so a fixed "< 14.5 ms" test can never pass
-// on a 60 Hz screen. Instead estimate the display's own frame interval (a low
-// percentile of recent frame times) and compare against it:
-//   - consistently slower than ~1.2 refresh intervals  -> step quality down
-//   - holding refresh for two windows in a row          -> step back up,
-//     but not above the level that failed recently (ceiling expires after 20 s).
-const FT_RING = new Float32Array(120)
-let ftIdx = 0, ftFilled = 0
-let refreshMs = 16.67
-let goodWindows = 0
-let qCeiling = 1, qCeilingUntil = 0
-
-function noteFrameTime(ms) {
-  FT_RING[ftIdx] = ms
-  ftIdx = (ftIdx + 1) % FT_RING.length
-  if (ftFilled < FT_RING.length) ftFilled++
-}
-
-function estimateRefresh() {
-  if (ftFilled < 30) return refreshMs
-  const s = Array.from(FT_RING.subarray(0, ftFilled)).sort((a, b) => a - b)
-  const p10 = s[Math.floor(s.length * 0.1)]
-  // Real displays run at >= 60 Hz (90/120/144 Hz are fine too). Capping at ~60 Hz
-  // stops a GPU that is stuck at a steady 30 fps from passing as a "30 Hz display".
-  return clamp(p10, 4, 16.9)
-}
-
-function adaptQuality(now) {
-  refreshMs = estimateRefresh()
-  if (now > qCeilingUntil) qCeiling = 1
-  if (ftAvg > refreshMs * 1.2 && quality > Q_MIN) {
-    qCeiling = quality
-    qCeilingUntil = now + 20000
-    quality = Math.max(Q_MIN, quality * 0.88)
-    goodWindows = 0
-    resize()
-  } else if (ftAvg < refreshMs * 1.06) {
-    if (++goodWindows >= 2 && quality < Math.min(1, qCeiling * 0.999)) {
-      quality = Math.min(1, qCeiling * 0.999, quality / 0.92)
-      goodWindows = 0
-      resize()
-    }
-  } else {
-    goodWindows = 0
-  }
-}
-
+// Adaptive quality lives in src/quality.js: the scale drops only when the GPU itself is full.
 function perfInfo() {
   return {
     fps: 1000 / Math.max(1, ftAvg),
-    refreshHz: 1000 / Math.max(1, refreshMs),
-    quality,
+    refreshHz: 1000 / governor.refresh,
+    quality: scene ? scene.scale : 1,
+    changes: governor.changes,      // resolution changes since the page opened
+    gpuMs: governor.gpuMs,          // median of recent samples, 0 = no GPU timers
+    gpuLast, gpuCount, cpuMs,
     w: scene ? scene.RW : 0,
     h: scene ? scene.RH : 0,
   }
 }
 
-let last = performance.now(), ftAvg = 16.6, perfT = 0, meterTick = 0
+let last = performance.now(), ftAvg = 16.6, meterAt = 0
+let gpuLast = 0, gpuCount = 0, cpuMs = 0
 function frame(now) {
   const rawDt = Math.max(0, (now - last) / 1000), dt = Math.min(0.05, rawDt)
   last = now
   if (!renderHeld) {
+    const t0 = performance.now()
+    if (resizeDue) { resizeDue = false; resize() }
     const a = update(dt, Math.min(0.5, rawDt))
+    gpuTimer.begin()
     render(a)
-    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood, S.club)
+    gpuTimer.end()
+    const gpu = gpuTimer.poll()
+    if (gpu > 0) { gpuLast = gpu; gpuCount++; governor.gpuSample(gpu) }
+    if (panel && now - meterAt > 66 && document.body.classList.contains('panel')) {
+      meterAt = now
+      panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood, S.club)
+    }
+    cpuMs = performance.now() - t0
     // Ignore long stalls (tab switches) so they do not count as slow frames.
     if (rawDt < 0.25) {
-      noteFrameTime(rawDt * 1000)
+      governor.frame(rawDt * 1000, cpuMs)
       ftAvg = lerp(ftAvg, rawDt * 1000, 0.08)
     }
-    perfT += dt
-    if (perfT > 2.5) {
-      perfT = 0
-      if (!CAPTURE) adaptQuality(now)
-    }
+    if (governor.step(now)) scene.setScale(governor.scale)
+    if (hud) hud.frame(now, rawDt * 1000)
   }
   requestAnimationFrame(frame)
 }
@@ -577,7 +560,7 @@ function fullscreen() {
 function wire() {
   addEventListener('mousemove', poke)
   addEventListener('pointerdown', poke)
-  addEventListener('resize', resize)
+  addEventListener('resize', CAPTURE ? resize : () => { resizeDue = true })
   poke()
 
   addEventListener('keydown', e => {
@@ -602,7 +585,7 @@ function wire() {
   })
 
   if (Q.get('ui') === '0') document.body.classList.add('hidden')
-  if (Q.get('dev') === '1' || Q.get('panel') === '1') togglePanel(true)
+  if (DEV || Q.get('panel') === '1') togglePanel(true)
 }
 
 window.__viz = {
@@ -619,11 +602,13 @@ window.__viz = {
     if (panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood, S.club)
   },
   perf: () => perfInfo(),
+  /** Bench and tests: force a render scale (0.3 to 1). The governor may still change it later. */
+  setRenderScale(q) { scene.setScale(clamp(q, 0.3, 1)) },
   /** Mood engine snapshot: arc hue, chroma, valence/arousal, level, bands, key, colours. */
   mood: () => S.mood && {
     ...S.mood, bands: [...S.mood.bands], key: S.mood.key && {...S.mood.key},
     lineBands: [...S.bands], palette: cfg.palette,
-    colors: (S.colors || themeRoles()).map(c => [...c]),
+    colors: (S.colors || roles).map(c => [...c]),
   },
   /** Club style snapshot (null in Mood style): section, pair, wash, strobe, gain, haze. */
   club: () => S.club && {...S.club, colors: S.club.colors.map(c => [...c])},
@@ -675,6 +660,7 @@ if (CAPTURE) {
   try {
     scene = new Scene(canvas, {capture: CAPTURE})
     fly3d = new Fly3DContext(scene.gl)
+    if (!CAPTURE) gpuTimer = new GpuTimer(scene.gl)
   } catch (e) {
     console.warn(e)
     loader('This visualizer needs WebGL2 (recent Chrome, Edge, Firefox or Safari 15+).')
@@ -703,7 +689,10 @@ if (CAPTURE) {
   })
   window.__viz.dock = dock
   window.__viz.panel = panel
-  if (Q.get('dev') === '1') devRec = mountDevRecorder({audio, panel: $('panel'), onToast: toast})
+  if (DEV) {
+    devRec = mountDevRecorder({audio, panel: $('panel'), onToast: toast})
+    if (!CAPTURE) hud = mountDevHud({info: perfInfo})
+  }
   wire()
   await activateEntry(findEntry(cfg.sampleId, cfg.cadType), {fast: true})
   poke()

@@ -26,6 +26,8 @@ const LAYER_ROLES = [
   1, // L11 B.Cu     (Bottom signal)
 ]
 
+const planeMat = new Float32Array(16)
+
 export class PcbFlyWorld {
   constructor(fly) {
     this.fly = fly
@@ -281,7 +283,8 @@ export class PcbFlyWorld {
     // Computed in JS doubles, so the float32 model matrix only ever holds small numbers.
     const zRel = d => flyZ - d
     // Every repeat shares one frame (no flip, rotation, or offset) so via columns stay collinear.
-    const plane = (d, zScale = 1) => mat4Plane(0, 0, zRel(d), 0, 1, 1, zScale)
+    // One matrix for all planes: each is uploaded before the next is made.
+    const plane = (d, zScale = 1) => mat4Plane(0, 0, zRel(d), 0, 1, 1, zScale, planeMat)
 
     const drawLines = (vaoObj, model, frac = 1.0, hueExtra = 0) => {
       if (!vaoObj || !vaoObj.count) return
@@ -363,7 +366,7 @@ export class PcbFlyWorld {
         const hueOff = k * 0.37
 
         if (L.pads) {
-          for (const li of [0, 11]) {
+          for (let li = 0; li <= 11; li += 11) {
             if (li === 0 && !L.top) continue
             if (li === 11 && !L.bottom) continue
             const dLayer = stackD0 + li * layerGap
