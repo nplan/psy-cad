@@ -3,8 +3,9 @@
 //  worlds is in layers.js.
 // =====================================================================================
 
-/** model · T(x, y, z) · S(sx, sy): place a unit marker on a panel. */
-export function placeOn(m, x, y, z, sx, sy, out = new Float32Array(16)) {
+const placed = new Float32Array(16)
+/** model · T(x, y, z) · S(sx, sy): place a unit marker on a panel. Without `out` the result is valid until the next call. */
+export function placeOn(m, x, y, z, sx, sy, out = placed) {
   for (let i = 0; i < 4; i++) {
     out[i] = m[i] * sx
     out[4 + i] = m[4 + i] * sy

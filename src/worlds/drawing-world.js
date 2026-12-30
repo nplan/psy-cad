@@ -27,6 +27,7 @@ const PEN_TIP = 0.012                        // share of the sheet that still gl
 const PHASES = [0, 0.15, 0.6, 0.76, 1]
 const PEN_LIFT = 1.2                         // travel cost of a pen lift, in sheet mm
 
+const HEAD = [0.011, 1, 0.03, 0.22]          // pen tip: core radius and light, glow radius and light
 const INK = 1.3                              // line and text brightness
 const GRID_INK = 0.6                         // blueprint grid
 const WIRE_INK = 0.8                         // wires between the layers
@@ -136,14 +137,15 @@ function compileSheet(fly, atlas, sheet, seed) {
   }
 }
 
-/** Pen tip on a sheet at pen position p (binary search over the stroke starts). */
+const tip = [0, 0]
+/** Pen tip on a sheet at pen position p (binary search over the stroke starts), written to `tip`. */
 function penTip(sh, p) {
   let lo = 0, hi = sh.draw.length / 2 - 1
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (sh.draw[m * 2] <= p) lo = m; else hi = m - 1 }
   const a = sh.draw[lo * 2], b = sh.draw[lo * 2 + 1]
   const t = Math.max(0, Math.min(1, (p - a) / Math.max(1e-9, b - a)))
   const s = sh.seg, i = lo * 4
-  return [s[i] + (s[i + 2] - s[i]) * t, s[i + 1] + (s[i + 3] - s[i + 1]) * t]
+  tip[0] = s[i] + (s[i + 2] - s[i]) * t; tip[1] = s[i + 1] + (s[i + 3] - s[i + 1]) * t
 }
 
 export class DrawingFlyWorld {
@@ -152,7 +154,7 @@ export class DrawingFlyWorld {
     this.ready = false
     this.sheets = []
     this.stats = {}
-    this.last = null   // last frame's layout, for tests (__viz.world().last)
+    this.layout = {n: 0, at: []}   // last frame's layout, see `last`
     this.meta = {
       id: 'mech-drawing',
       name: 'FENRIR Drawings',
@@ -193,9 +195,27 @@ export class DrawingFlyWorld {
     this.ready = true
   }
 
+  /** Last frame's layout, for tests (__viz.world().last). Built only when asked for. */
+  get last() {
+    return {drawn: this.layout.at.slice(0, this.layout.n).map(d => ({
+      k: d.k, id: d.id, dist: +d.dist.toFixed(3), width: +d.width.toFixed(2), facing: d.facing, pen: +d.pen.toFixed(4), dwg: d.dwg,
+    }))}
+  }
+
+  drawInk(prog, vao, model, hue, penU) {
+    const {gl} = this.fly
+    gl.useProgram(prog.p)
+    gl.uniformMatrix4fv(prog.u.uModel, false, model)
+    gl.uniform1f(prog.u.uHue, hue)
+    gl.uniform1f(prog.u.uAlphaMul, INK)
+    gl.uniform2f(prog.u.uPen, penU, PEN_TIP)
+    gl.bindVertexArray(vao.vao)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
+  }
+
   render(ctx) {
     if (!this.ready) return
-    const {fly} = this, {gl} = fly
+    const {fly, layout} = this, {gl} = fly
     const {cfg, flyZ, frame} = ctx
     const pace = Math.max(0.1, cfg.drawPace ?? 1)
     const f = layerFrame(frame), n = this.sheets.length
@@ -206,21 +226,25 @@ export class DrawingFlyWorld {
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
     // Common uniforms once per program, then only per-sheet values.
-    for (const p of [progQuad, progLine, progGlyph]) fly.bindCommon(p, f)
+    fly.bindCommon(progQuad, f); fly.bindCommon(progLine, f); fly.bindCommon(progGlyph, f)
     gl.uniform1i(progGlyph.u.uAtlas, 0)
-    const drawn = []
-    for (const {k, sheets} of layers) {
+    let shown = 0
+    for (let l = 0; l < layers.n; l++) {
+      const {k, sheets, n: held} = layers.at[l]
       gl.useProgram(progLine.p)
       gl.uniform1f(progLine.u.uLineWidth, f.lineWidth)
       drawThroughWires(fly, this.wires, k, flyZ, gap, wrapPhase(frame.hue + 0.8), WIRE_INK)
-      for (const s of sheets) {
+      for (let i = 0; i < held; i++) {
+        const s = sheets[i]
         const sh = this.sheets[(((k + (s.id - k * 4) * SLOT_STEP) % n) + n) % n]
         const pen = Math.max(0, Math.min(1, (penStart - s.dist) / (penStart - PEN_END) * pace))
         const hue = wrapPhase(frame.hue + s.id * 0.37)
         gl.useProgram(progQuad.p)
         gl.uniform2f(progQuad.u.uPen, 0, 0)
         veilBehind(gl, progQuad, this.backing, s.model, s.veil)
-        drawn.push({k, id: s.id, dist: +s.dist.toFixed(3), width: +(s.scale * HALF_W * 2).toFixed(2), facing: s.facing, pen: +pen.toFixed(4), dwg: sh.dwg})
+        const d = layout.at[shown] || (layout.at[shown] = {k: 0, id: 0, dist: 0, width: 0, facing: true, pen: 0, dwg: ''})
+        d.k = k; d.id = s.id; d.dist = s.dist; d.width = s.scale * HALF_W * 2; d.facing = s.facing; d.pen = pen; d.dwg = sh.dwg
+        shown++
         gl.useProgram(progLine.p)
         gl.uniformMatrix4fv(progLine.u.uModel, false, s.model)
         gl.uniform1f(progLine.u.uHue, hue)
@@ -234,27 +258,20 @@ export class DrawingFlyWorld {
         const penU = pen < 1 ? pen : 1 + PEN_TIP * 6
         if (pen < 1) {
           gl.useProgram(progQuad.p)
-          const [x, y] = penTip(sh, pen)
+          penTip(sh, pen)
           gl.uniform1f(progQuad.u.uHue, hue)
-          for (const [r, a] of [[0.011, 1], [0.03, 0.22]]) {
-            gl.uniform1f(progQuad.u.uAlphaMul, a)
-            gl.uniformMatrix4fv(progQuad.u.uModel, false, placeOn(s.model, x, y, 0, r, r))
+          for (let h = 0; h < HEAD.length; h += 2) {
+            gl.uniform1f(progQuad.u.uAlphaMul, HEAD[h + 1])
+            gl.uniformMatrix4fv(progQuad.u.uModel, false, placeOn(s.model, tip[0], tip[1], 0, HEAD[h], HEAD[h]))
             gl.bindVertexArray(this.head.vao)
             gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
           }
         }
-        for (const [prog, vao] of [[progLine, sh.lines], [progGlyph, sh.glyphs]]) {
-          gl.useProgram(prog.p)
-          gl.uniformMatrix4fv(prog.u.uModel, false, s.model)
-          gl.uniform1f(prog.u.uHue, hue)
-          gl.uniform1f(prog.u.uAlphaMul, INK)
-          gl.uniform2f(prog.u.uPen, penU, PEN_TIP)
-          gl.bindVertexArray(vao.vao)
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
-        }
+        this.drawInk(progLine, sh.lines, s.model, hue, penU)
+        this.drawInk(progGlyph, sh.glyphs, s.model, hue, penU)
       }
     }
+    layout.n = shown
     gl.bindTexture(gl.TEXTURE_2D, null)
-    this.last = {drawn}
   }
 }

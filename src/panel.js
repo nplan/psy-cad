@@ -434,29 +434,32 @@ export function mountPanel({
   })
 
   const swatch = [...$('pmSwatch').children]
-  const pct = (el, v) => { el.style.width = Math.max(0, Math.min(100, Math.round(v * 100))) + '%' }
+  // Touch the DOM only when a value has changed: this runs many times a second.
+  const M = {}
+  for (const id of ['pmFps', 'pmRes', 'pmSrc', 'pmBpm', 'pmKey', 'pmVA', 'pmHue', 'pmLevel', 'pmLo', 'pmMi', 'pmHi']) M[id] = {el: $(id), was: null}
+  const put = (id, text) => { const m = M[id]; if (m.was !== text) { m.was = text; m.el.textContent = text } }
+  const pct = (id, v) => {
+    const m = M[id], w = Math.max(0, Math.min(100, Math.round(v * 100)))
+    if (m.was !== w) { m.was = w; m.el.style.width = w + '%' }
+  }
   const cssRgb = c => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`
 
   function updateMeters(a, label, perf, mood, club) {
     if (!document.body.classList.contains('panel')) return
     if (perf) {
-      $('pmFps').textContent = `${Math.round(perf.fps)} FPS · ${Math.round(perf.refreshHz)} Hz`
-      $('pmRes').textContent = `${Math.round(perf.quality * 100)}% · ${perf.w}×${perf.h}`
+      put('pmFps', `${Math.round(perf.fps)} FPS · ${Math.round(perf.refreshHz)} Hz`)
+      put('pmRes', `${Math.round(perf.quality * 100)}% · ${perf.w}×${perf.h}`)
     }
-    $('pmSrc').textContent = label || 'OFF'
-    $('pmBpm').textContent = a.bpm ? `${Math.round(a.bpm)} BPM${a.bpmCoasting ? ' · coast' : ''}` : '— BPM'
+    put('pmSrc', label || 'OFF')
+    const bpm = club ? club.bpm : a.bpm, coast = club ? club.coasting : a.bpmCoasting
+    put('pmBpm', bpm ? `${Math.round(bpm)} BPM${coast ? ' · coast' : ''}` : '— BPM')
     if (!mood) return
     const k = mood.key
-    $('pmKey').textContent = k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting'
-    $('pmVA').textContent = `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`
-    $('pmHue').textContent = `${Math.round(((mood.hue % 360) + 360) % 360)}°`
-    if (club) {
-      $('pmBpm').textContent = club.bpm ? `${Math.round(club.bpm)} BPM${club.coasting ? ' · coast' : ''}` : '— BPM'
-      $('pmVA').textContent = club.section.toUpperCase()
-      $('pmHue').textContent = club.pairName
-    }
-    pct($('pmLevel'), mood.level)
-    pct($('pmLo'), mood.bands[0]); pct($('pmMi'), mood.bands[1]); pct($('pmHi'), mood.bands[2])
+    put('pmKey', k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting')
+    put('pmVA', club ? club.section.toUpperCase() : `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`)
+    put('pmHue', club ? club.pairName : `${Math.round(((mood.hue % 360) + 360) % 360)}°`)
+    pct('pmLevel', mood.level)
+    pct('pmLo', mood.bands[0]); pct('pmMi', mood.bands[1]); pct('pmHi', mood.bands[2])
     const cols = window.__viz && window.__viz.mood ? (window.__viz.mood() || {}).colors : null
     if (cols) for (let i = 0; i < swatch.length && i < cols.length; i++) swatch[i].style.background = cssRgb(cols[i])
   }

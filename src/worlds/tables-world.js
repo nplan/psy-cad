@@ -446,8 +446,7 @@ function updateSheetValues(sh, phase, out, rowOff) {
   writeOdometer(out, rowOff + (sh.iTot + 2) * 4, tF, FX_DEC)
 }
 
-function mul4(a, b) {
-  const o = new Float32Array(16)
+function mul4(a, b, o) {
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {
       o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]
@@ -457,19 +456,21 @@ function mul4(a, b) {
 }
 
 const POOL_SIZE = 8
+const barMat = new Float32Array(16), barModel = new Float32Array(16)
 
 export class TablesFlyWorld {
   constructor(fly) {
     this.fly = fly
     this.ready = false
     this.sheets = []   // running order: live sheets and charts take turns
-    this.last = null   // last frame's layout, for tests (__viz.world().last)
+    this.layout = {n: 0, at: []}   // last frame's layout, see `last`
     this.meta = {
       id: 'tables',
       name: 'Layered Spreadsheets',
       credit: 'Spreadsheets and charts: procedural sample data',
     }
     this.stats = {}
+    this.used = new Set()   // live sheets in view, refilled every frame
   }
 
   async load(onStatus) {
@@ -512,9 +513,27 @@ export class TablesFlyWorld {
     this.ready = true
   }
 
+  /** Last frame's layout, for tests (__viz.world().last). Built only when asked for. */
+  get last() {
+    return {drawn: this.layout.at.slice(0, this.layout.n).map(d => ({
+      k: d.k, id: d.id, dist: +d.dist.toFixed(3), width: +d.width.toFixed(2), facing: d.facing, sheet: d.sh.chart || 'live-' + d.sh.row,
+    }))}
+  }
+
+  draw(prog, vao, model, hue, pen) {
+    const {gl} = this.fly
+    gl.useProgram(prog.p)
+    gl.uniformMatrix4fv(prog.u.uModel, false, model)
+    gl.uniform1f(prog.u.uHue, hue)
+    if (prog.u.uAlphaMul) gl.uniform1f(prog.u.uAlphaMul, 1)
+    if (prog.u.uPen) gl.uniform2f(prog.u.uPen, pen, pen ? DRAW_TIP : 0)
+    gl.bindVertexArray(vao.vao)
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
+  }
+
   render(ctx) {
     if (!this.ready) return
-    const {fly} = this, {gl, progLine, progQuad, progGlyph, progDigit} = fly
+    const {fly, layout, used} = this, {gl, progLine, progQuad, progGlyph, progDigit} = fly
     const {cfg, flyZ, frame} = ctx
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     const recalc = cfg.tableRecalc ?? 0.85
@@ -524,10 +543,18 @@ export class TablesFlyWorld {
     const f = layerFrame(frame), n = this.sheets.length
     const gap = LAYER_GAP * (cfg.tableSpacing ?? 1)
     const layers = flightLayers(flyZ, f.fogEnd, gap, cfg.tableDensity ?? 1, SHEET_W)
-    for (const layer of layers) for (const s of layer.sheets) s.sh = this.sheets[(((layer.k + (s.id - layer.k * 4) * SLOT_STEP) % n) + n) % n]
+    used.clear()
+    for (let l = 0; l < layers.n; l++) {
+      const layer = layers.at[l]
+      for (let i = 0; i < layer.n; i++) {
+        const s = layer.sheets[i]
+        s.sh = this.sheets[(((layer.k + (s.id - layer.k * 4) * SLOT_STEP) % n) + n) % n]
+        if (!s.sh.chart) used.add(s.sh)
+      }
+    }
 
     // One small upload per frame holds every live value on screen.
-    for (const sh of new Set(layers.flatMap(l => l.sheets.map(s => s.sh)))) if (!sh.chart) updateSheetValues(sh, this.recalcPhase, this.vals, sh.row * VALS_W * 4)
+    for (const sh of used) updateSheetValues(sh, this.recalcPhase, this.vals, sh.row * VALS_W * 4)
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.valsTex)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, VALS_W, POOL_SIZE, gl.RGBA, gl.FLOAT, this.vals)
@@ -535,7 +562,7 @@ export class TablesFlyWorld {
     gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
 
     // Common uniforms once per program, then only per-sheet values.
-    for (const p of [progQuad, progLine, progGlyph, progDigit]) fly.bindCommon(p, f)
+    fly.bindCommon(progQuad, f); fly.bindCommon(progLine, f); fly.bindCommon(progGlyph, f); fly.bindCommon(progDigit, f)
     gl.uniform1i(progDigit.u.uAtlas, 0)
     gl.uniform1i(progDigit.u.uVals, 1)
     gl.useProgram(progGlyph.p)
@@ -543,49 +570,44 @@ export class TablesFlyWorld {
     gl.useProgram(progQuad.p)
     gl.uniform1f(progQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
 
-    const drawStart = Math.max(DRAW_END + 1, f.fogEnd * DRAW_START), drawn = []
-    const draw = (prog, vao, model, hue, pen) => {
-      gl.useProgram(prog.p)
-      gl.uniformMatrix4fv(prog.u.uModel, false, model)
-      gl.uniform1f(prog.u.uHue, hue)
-      if (prog.u.uAlphaMul) gl.uniform1f(prog.u.uAlphaMul, 1)
-      if (prog.u.uPen) gl.uniform2f(prog.u.uPen, pen, pen ? DRAW_TIP : 0)
-      gl.bindVertexArray(vao.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
-    }
-    for (const {k, sheets} of layers) {
+    const drawStart = Math.max(DRAW_END + 1, f.fogEnd * DRAW_START)
+    let shown = 0
+    for (let l = 0; l < layers.n; l++) {
+      const {k, sheets, n: held} = layers.at[l]
       gl.useProgram(progLine.p)
       gl.uniform1f(progLine.u.uLineWidth, f.lineWidth)
       drawThroughWires(fly, this.wires, k, flyZ, gap, wrapPhase(frame.hue + 0.8), WIRE_INK)
-      for (const s of sheets) {
-        const {sh} = s, hue = wrapPhase(frame.hue + s.id * 0.37)
+      for (let i = 0; i < held; i++) {
+        const s = sheets[i], {sh} = s, hue = wrapPhase(frame.hue + s.id * 0.37)
         const done = Math.max(0, Math.min(1, (drawStart - s.dist) / (drawStart - DRAW_END)))
         // 0 switches the pen off (live sheets). Past the end the glow fades instead of freezing.
         const pen = !sh.chart ? 0 : done < 1 ? Math.max(1e-4, done) : 1 + DRAW_TIP * 6
         gl.useProgram(progQuad.p)
         gl.uniform2f(progQuad.u.uPen, 0, 0)
         veilBehind(gl, progQuad, this.backing, s.model, s.veil + VEIL_EXTRA)
-        draw(progQuad, sh.quads, s.model, hue, pen)
+        this.draw(progQuad, sh.quads, s.model, hue, pen)
         if (!sh.chart) {
           const p = 0.5 + 0.5 * Math.sin(this.progressPhase + hash1(s.id * 1.31 + 0.5) * TAU)
-          draw(progQuad, this.marker, mul4(s.model, mat4Plane(-1.7 + p * 1.6, 1.08, 0.02, 0, Math.max(0.08, p * 3.2), 0.035, 1)), wrapPhase(hue + 0.4), 0)
+          this.draw(progQuad, this.marker, mul4(s.model, mat4Plane(-1.7 + p * 1.6, 1.08, 0.02, 0, Math.max(0.08, p * 3.2), 0.035, 1, barMat), barModel), wrapPhase(hue + 0.4), 0)
         }
         gl.useProgram(progLine.p)
         gl.uniform1f(progLine.u.uLineWidth, f.lineWidth * s.scale)   // strokes grow with their sheet
-        draw(progLine, sh.lines, s.model, hue, pen)
-        draw(progGlyph, sh.glyphs, s.model, hue, pen)
+        this.draw(progLine, sh.lines, s.model, hue, pen)
+        this.draw(progGlyph, sh.glyphs, s.model, hue, pen)
         if (!sh.chart) {
           gl.useProgram(progDigit.p)
           gl.uniform1i(progDigit.u.uSheetRow, sh.row)
-          draw(progDigit, sh.digits, s.model, hue, 0)
+          this.draw(progDigit, sh.digits, s.model, hue, 0)
         }
-        drawn.push({k, id: s.id, dist: +s.dist.toFixed(3), width: +(s.scale * SHEET_W).toFixed(2), facing: s.facing, sheet: sh.chart || 'live-' + sh.row})
+        const d = layout.at[shown] || (layout.at[shown] = {k: 0, id: 0, dist: 0, width: 0, facing: true, sh: null})
+        d.k = k; d.id = s.id; d.dist = s.dist; d.width = s.scale * SHEET_W; d.facing = s.facing; d.sh = sh
+        shown++
       }
     }
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, null)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, null)
-    this.last = {drawn}
+    layout.n = shown
   }
 }

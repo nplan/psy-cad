@@ -277,17 +277,32 @@ export class Spring {
 
 /** p10–p90 normalizer over the last few seconds; flat windows (silence) sit near 0. */
 export class RunningPercentile {
-  constructor(seconds = 5) { this.seconds = seconds; this.t = []; this.x = []; this.sorted = null }
+  constructor(seconds = 5) {
+    this.seconds = seconds
+    this.size(1024)
+    this.i0 = 0; this.i1 = 0       // the window is [i0, i1) of t and x
+    this.fresh = false             // sorted matches the window
+  }
+  size(cap) { this.t = new Float64Array(cap); this.x = new Float64Array(cap); this.sorted = new Float64Array(cap) }
   push(t, x) {
-    this.t.push(t); this.x.push(x); this.sorted = null
-    let drop = 0
-    while (drop < this.t.length && this.t[drop] < t - this.seconds) drop++
-    if (drop) { this.t.splice(0, drop); this.x.splice(0, drop) }
+    if (this.i1 === this.t.length) {
+      const {t: ot, x: ox, i0, i1} = this
+      if (i1 - i0 > i1 / 2) this.size(i1 * 2)
+      this.t.set(ot.subarray(i0, i1)); this.x.set(ox.subarray(i0, i1))
+      this.i0 = 0; this.i1 = i1 - i0
+    }
+    this.t[this.i1] = t; this.x[this.i1++] = x
+    this.fresh = false
+    while (this.i0 < this.i1 && this.t[this.i0] < t - this.seconds) this.i0++
   }
   percentile(p) {
-    const n = this.x.length
+    const n = this.i1 - this.i0
     if (n < 8) return null
-    if (!this.sorted) this.sorted = this.x.slice().sort((a, b) => a - b)
+    if (!this.fresh) {
+      this.sorted.set(this.x.subarray(this.i0, this.i1))
+      this.sorted.subarray(0, n).sort()
+      this.fresh = true
+    }
     return this.sorted[clamp(Math.floor(p * (n - 1)), 0, n - 1)]
   }
   norm(x) {
@@ -342,7 +357,8 @@ export class FeatureEngine {
     this.candKey = null
     this.candTime = 0
     // Own onset detector for arousal (see onsetStep): flux history + onset times.
-    this.fluxHist = []
+    this.fluxHist = new Float64Array(90)
+    this.fluxSort = new Float64Array(90)
     this.onsetTimes = []
     this.lastOnset = -1e9
     this.prevFluxV = 0
@@ -403,11 +419,11 @@ export class FeatureEngine {
    * silence. Returns onsets per second over the last 4 s.
    */
   onsetStep(fluxV, t, rms) {
-    this.frames++
-    const h = this.fluxHist
-    h.push(fluxV)
-    if (h.length > 90) h.shift()
-    const med = h.slice().sort((a, b) => a - b)[h.length >> 1]
+    // Median of the last 90 frames; the order inside the ring does not matter for it.
+    this.fluxHist[this.frames++ % 90] = fluxV
+    const n = Math.min(this.frames, 90), sorted = n < 90 ? this.fluxSort.subarray(0, n) : this.fluxSort
+    for (let i = 0; i < n; i++) sorted[i] = this.fluxHist[i]
+    const med = sorted.sort()[n >> 1]
     const th = med * 1.6 + 0.04
     if (rms > 0.003 && fluxV > th && this.prevFluxV <= th && t - this.lastOnset > 0.09) {
       this.lastOnset = t
@@ -441,8 +457,8 @@ export class FeatureEngine {
     const centroid = magSum > 1e-12 ? cNum / magSum : 0
     const flatness = flatN > 8 ? clamp01(Math.exp(flatLog / flatN) / (flatLin / flatN + 1e-12)) : 0
     const fluxV = flux / (fluxDen + 1e-8)
-    const ownDensity = this.onsetStep(fluxV, t, time ? rmsOf(time) : 1)
     const rms = time ? rmsOf(time) : 0
+    const ownDensity = this.onsetStep(fluxV, t, time ? rms : 1)
     const rmsDb = 20 * Math.log10(rms + 1e-12)
     // A-weighting as a tilt on the waveform RMS (bin power alone is not loudness).
     const tilt = uPow > 1e-18 ? 10 * Math.log10((aPow + 1e-18) / uPow) : 0
@@ -622,42 +638,45 @@ export class MoodDirector {
     // Continuous loudness envelope (attack 30 ms, release 280 ms). No gate.
     const level = this.level.step(feat ? feat.loudN * this.live : 0, dt)
     const b = feat ? feat.bands : null
-    const groups = b ? [(b[0] + b[1] + b[2]) / 3, (b[3] + b[4] + b[5]) / 3, (b[6] + b[7]) / 2] : [0.5, 0.5, 0.5]
-    const bands = groups.map((g, i) => this.bandEnv[i].step(lerp(0.5, g, this.live), dt))
-
     const s = this.state
+    for (let i = 0; i < 3; i++) {
+      const g = !b ? 0.5 : i === 0 ? (b[0] + b[1] + b[2]) / 3 : i === 1 ? (b[3] + b[4] + b[5]) / 3 : (b[6] + b[7]) / 2
+      s.bands[i] = this.bandEnv[i].step(lerp(0.5, g, this.live), dt)
+    }
     s.u = u; s.range = clamp(range, 0.25, RANGE_MAX); s.hue = rangeHue(u, s.range)
     s.chroma = chroma; s.valence = valence; s.arousal = arousal
-    s.level = level; s.bands = bands; s.live = this.live; s.key = this.key
+    s.level = level; s.live = this.live; s.key = this.key
     s.targetU = targetU; s.targetHue = rangeHue(targetU, s.range)
     return s
   }
 }
 
 // ---- OKLCH (Ottosson 2020) ---------------------------------------------------------
-export function oklabToLinear(L, a, b) {
+export function oklabToLinear(L, a, b, out = [0, 0, 0]) {
   const l_ = L + 0.3963377774 * a + 0.2158037573 * b
   const m_ = L - 0.1055613458 * a - 0.0638541728 * b
   const s_ = L - 0.0894841775 * a - 1.2914855480 * b
   const l = l_ ** 3, m = m_ ** 3, s = s_ ** 3
-  return [
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
-  ]
+  out[0] = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+  out[1] = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+  out[2] = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+  return out
 }
 const linToSrgb = c => { const x = clamp01(c); return x <= 0.0031308 ? 12.92 * x : 1.055 * x ** (1 / 2.4) - 0.055 }
 
+const inGamut = v => v >= -0.002 && v <= 1.002
+
 /** OKLCH → sRGB floats in [0, 1]; chroma is reduced until the colour is in gamut. */
-export function oklchToRgbF(L, C, H) {
-  let c = Math.max(0, C), lin = [0, 0, 0]
+export function oklchToRgbF(L, C, H, out = [0, 0, 0]) {
+  let c = Math.max(0, C)
   const h = H * Math.PI / 180
   for (let i = 0; i < 16; i++) {
-    lin = oklabToLinear(L, c * Math.cos(h), c * Math.sin(h))
-    if (lin.every(v => v >= -0.002 && v <= 1.002)) break
+    oklabToLinear(L, c * Math.cos(h), c * Math.sin(h), out)
+    if (inGamut(out[0]) && inGamut(out[1]) && inGamut(out[2])) break
     c *= 0.9
   }
-  return [linToSrgb(lin[0]), linToSrgb(lin[1]), linToSrgb(lin[2])]
+  for (let i = 0; i < 3; i++) out[i] = linToSrgb(out[i])
+  return out
 }
 
 export function oklchToRgb(L, C, H) {
@@ -699,14 +718,13 @@ export function moodColors(hue, chroma, arousal = 0.32, out = null, range = 1) {
     const r = ROLE_OFFSETS[i]
     const ui = foldUnit(u + r.du)
     const L = 0.60 + 0.12 * ui + r.L + 0.04 * arousal
-    const rgb = oklchToRgbF(clamp(L, 0.45, 0.86), chroma * r.c, rangeHue(ui, range))
-    res[i][0] = rgb[0]; res[i][1] = rgb[1]; res[i][2] = rgb[2]
+    oklchToRgbF(clamp(L, 0.45, 0.86), chroma * r.c, rangeHue(ui, range), res[i])
   }
   return res
 }
 
 /** One extra colour at an offset (in u) from `hue` (trail tint, fringe ends). */
-export function arcColor(hue, du, chroma, L = 0.68, range = 1) {
+export function arcColor(hue, du, chroma, L = 0.68, range = 1, out = [0, 0, 0]) {
   const ui = foldUnit(rangeUnit(hue, range) + du)
-  return oklchToRgbF(L, chroma, rangeHue(ui, range))
+  return oklchToRgbF(L, chroma, rangeHue(ui, range), out)
 }

@@ -15,11 +15,14 @@ out vec4 o;
 uniform vec2 uRes;
 float h11(float x){ return fract(sin(x*127.1)*43758.5453); }
 float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+// Source textures may be larger than the part in use (see scene.js). r.xy scales a 0..1
+// position onto that part, r.zw is its last texel centre. At full scale both do nothing.
+vec4 tap(sampler2D t, vec2 p, vec4 r){ return texture(t, min(p, r.zw)); }
 mat2 rot(float a){ float c=cos(a), s=sin(a); return mat2(c,-s,s,c); }
 `
 
 export const FS_TRAIL = COMMON + `
-uniform sampler2D uCur, uPrev;
+uniform sampler2D uCur, uPrev; uniform vec4 uCurR, uPrevR;
 uniform float uDecay, uTrailShift, uIntensity, uBoardFade, uSoftCap;
 // Trail tint: fading echoes drift toward one colour picked on the indigo-to-pink arc
 // (CPU side), keeping their brightness. Replaces the old .brg channel rotation that
@@ -27,7 +30,7 @@ uniform float uDecay, uTrailShift, uIntensity, uBoardFade, uSoftCap;
 uniform vec3 uTrailTint;
 void main(){
   vec2 uv = gl_FragCoord.xy / uRes;
-  vec3 cur = texture(uCur, uv).rgb;
+  vec3 cur = tap(uCur, uv * uCurR.xy, uCurR).rgb;
   // Stays linear HDR: the only tone map is in FS_COMP, so dense lines keep their
   // contrast instead of being compressed twice toward grey. uSoftCap is only set
   // when the GPU has no float render targets (RGBA8 would clip at 1.0).
@@ -37,7 +40,7 @@ void main(){
   }
   // Background stays pure black: no ambient centre glow.
   cur *= uIntensity * uBoardFade;
-  vec3 prev = texture(uPrev, uv).rgb * uDecay;
+  vec3 prev = tap(uPrev, uv * uPrevR.xy, uPrevR).rgb * uDecay;
   const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
   vec3 tinted = uTrailTint * (dot(prev, LW) / max(dot(uTrailTint, LW), 1e-3));
   prev = mix(prev, tinted, uTrailShift);
@@ -45,24 +48,24 @@ void main(){
 }`
 
 export const FS_BRIGHT = COMMON + `
-uniform sampler2D uSrc; uniform vec2 uTexel; uniform float uThr;
-void main(){ vec2 uv = gl_FragCoord.xy/uRes;
-  vec3 c = .25*(texture(uSrc, uv+uTexel*vec2(-1,-1)).rgb + texture(uSrc, uv+uTexel*vec2(1,-1)).rgb + texture(uSrc, uv+uTexel*vec2(-1,1)).rgb + texture(uSrc, uv+uTexel*vec2(1,1)).rgb);
+uniform sampler2D uSrc; uniform vec4 uSrcR; uniform vec2 uTexel; uniform float uThr;
+void main(){ vec2 uv = gl_FragCoord.xy/uRes * uSrcR.xy;
+  vec3 c = .25*(tap(uSrc, uv+uTexel*vec2(-1,-1), uSrcR).rgb + tap(uSrc, uv+uTexel*vec2(1,-1), uSrcR).rgb + tap(uSrc, uv+uTexel*vec2(-1,1), uSrcR).rgb + tap(uSrc, uv+uTexel*vec2(1,1), uSrcR).rgb);
   // The feedback buffer is linear HDR now; gently compress (hue-preserving) so piled-up
   // lines feed the bloom about as much as before instead of washing the frame out.
   c /= 1. + max(max(c.r, c.g), c.b) * .6;
   o = vec4(max(c-uThr, 0.), 1.); }`
 
 export const FS_BLUR = COMMON + `
-uniform sampler2D uSrc; uniform vec2 uDir;
-void main(){ vec2 uv = gl_FragCoord.xy/uRes;
-  vec3 c = texture(uSrc, uv).rgb*.2270270;
-  c += (texture(uSrc, uv+uDir*1.3846154).rgb + texture(uSrc, uv-uDir*1.3846154).rgb)*.3162162;
-  c += (texture(uSrc, uv+uDir*3.2307692).rgb + texture(uSrc, uv-uDir*3.2307692).rgb)*.0702703;
+uniform sampler2D uSrc; uniform vec4 uSrcR; uniform vec2 uDir;
+void main(){ vec2 uv = gl_FragCoord.xy/uRes * uSrcR.xy;
+  vec3 c = tap(uSrc, uv, uSrcR).rgb*.2270270;
+  c += (tap(uSrc, uv+uDir*1.3846154, uSrcR).rgb + tap(uSrc, uv-uDir*1.3846154, uSrcR).rgb)*.3162162;
+  c += (tap(uSrc, uv+uDir*3.2307692, uSrcR).rgb + tap(uSrc, uv-uDir*3.2307692, uSrcR).rgb)*.0702703;
   o = vec4(c, 1.); }`
 
 export const FS_COMP = COMMON + `
-uniform sampler2D uFb, uB1, uB2, uB3;
+uniform sampler2D uFb, uB1, uB2, uB3; uniform vec4 uFbR, uB1R, uB2R, uB3R;
 // Club haze: a very wide blur of the lit lines themselves. 0 (Mood) is off. It has no
 // ambient term, so space with no light near it stays pure black.
 uniform float uHaze;
@@ -87,18 +90,19 @@ void main(){
   float ch = uChroma * (.0022 + .012 * r2);
   vec2 off = normalize(c + 1e-5) * ch;
   const vec3 LW = vec3(.2126, .7152, .0722);
-  vec3 col = texture(uFb, uv).rgb;
+  vec2 fuv = uv * uFbR.xy; off *= uFbR.xy;
+  vec3 col = tap(uFb, fuv, uFbR).rgb;
   if (uChroma > .001) {
     float lc = dot(col, LW);
-    float la = dot(texture(uFb, uv + off).rgb, LW);
-    float lb = dot(texture(uFb, uv - off).rgb, LW);
+    float la = dot(tap(uFb, fuv + off, uFbR).rgb, LW);
+    float lb = dot(tap(uFb, fuv - off, uFbR).rgb, LW);
     col += (max(la - lc, 0.) * uFringeA + max(lb - lc, 0.) * uFringeB) * .85;
   }
-  vec3 bl = texture(uB1, uv).rgb + texture(uB2, uv).rgb * 1.05;
+  vec3 bl = tap(uB1, uv * uB1R.xy, uB1R).rgb + tap(uB2, uv * uB2R.xy, uB2R).rgb * 1.05;
   // Beat halo: a soft, rate-limited bloom swell around lit lines only. Bloom comes
   // from geometry, so black stays black and the frame never flashes as a whole.
   col += bl * (1. + .22 * uHalo) * uBloom;
-  if (uHaze > .001) col += texture(uB3, uv).rgb * uHaze;
+  if (uHaze > .001) col += tap(uB3, uv * uB3R.xy, uB3R).rgb * uHaze;
   if (uGlitch > .05) col *= 1. + uGlitch * .45;
   col = toneMap(col * uExposure);
   float lum = dot(col, LW);

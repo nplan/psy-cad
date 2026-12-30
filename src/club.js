@@ -54,8 +54,9 @@ export const CLUB_PAIRS = [
 export const BREAKDOWN_PAIR = pair('blue-wash', 'Blue wash', NAVY,
   [[0.56, 0.19, 262], [0.60, 0.17, 256], [0.50, 0.20, 266], [0.58, 0.18, 254], [0.48, 0.18, 266], [0.36, 0.11, 24]])
 
-/** A fixed theme keeps its own colours: they are the bright state, and navy the dark one. */
-export const themePair = colors => ({id: 'theme', name: 'Theme colours', dark: BREAKDOWN_PAIR.dark, bright: colors})
+const THEME = {id: 'theme', name: 'Theme colours', dark: BREAKDOWN_PAIR.dark, bright: null}
+/** A fixed theme keeps its own colours: they are the bright state, and navy the dark one. Reused result. */
+export const themePair = colors => { THEME.bright = colors; return THEME }
 
 /** Role colours at a wash level (0 = dark state, 1 = bright state). */
 export function washColors(dark, bright, wash, out = dark.map(() => [0, 0, 0])) {
@@ -83,11 +84,17 @@ export function strobeShape(beat, amount) {
  * Sharp rising edges of the low band. A kick must be strong next to the recent kicks and
  * next to the whole mix, so soft bass notes in calm music do not count.
  */
+const RECENT = 64
 export class KickTracker {
-  constructor() { this.reset() }
+  constructor() {
+    this.recentT = new Float64Array(RECENT); this.recentE = new Float64Array(RECENT)   // last 16 ms, a ring
+    this.taken = []
+    this.reset()
+  }
   reset() {
     this.env = 0; this.peak = 0; this.mix = 0; this.last = -1e9; this.prevT = null
-    this.recent = []; this.hits = []; this.cursor = -Infinity
+    this.r0 = 0; this.r1 = 0         // the ring holds packets r0 to r1 - 1
+    this.hits = []; this.cursor = -Infinity
   }
   /** One analysis packet: audio time, mean low-band power, RMS of the whole mix. */
   push(t, power, rms = 0) {
@@ -95,11 +102,10 @@ export class KickTracker {
     this.prevT = t
     this.env = Math.max(Math.sqrt(Math.max(0, power)), this.env * Math.exp(-dt / 0.035))
     this.mix += (rms * rms - this.mix) * (1 - Math.exp(-dt / 3))
-    const r = this.recent
-    r.push({t, env: this.env})
-    while (r.length > 2 && r[0].t < t - 0.016) r.shift()
+    this.recentT[this.r1 % RECENT] = t; this.recentE[this.r1++ % RECENT] = this.env
+    while (this.r1 - this.r0 > 2 && (this.recentT[this.r0 % RECENT] < t - 0.016 || this.r1 - this.r0 > RECENT)) this.r0++
     let lo = Infinity
-    for (const x of r) lo = Math.min(lo, x.env)
+    for (let i = this.r0; i < this.r1; i++) lo = Math.min(lo, this.recentE[i % RECENT])
     const rise = this.env - lo
     this.peak = Math.max(rise, this.peak * Math.exp(-dt / 20))
     // Low band only, with a short refractory: busy bass counts too, and shows that the low
@@ -111,9 +117,11 @@ export class KickTracker {
     }
   }
 
-  /** Kicks newly reached by the listener's clock: [{t, s}]. */
+  /** Kicks newly reached by the listener's clock: [{t, s}]. The array is reused by the next call. */
   take(heard) {
-    const out = this.hits.filter(h => h.t > this.cursor && h.t <= heard)
+    const out = this.taken, hits = this.hits
+    out.length = 0
+    for (let i = 0; i < hits.length; i++) if (hits[i].t > this.cursor && hits[i].t <= heard) out.push(hits[i])
     if (out.length) this.cursor = out[out.length - 1].t
     return out
   }
@@ -156,7 +164,7 @@ export class ClubDirector {
     this.master.y = CLUB.master.intro
     this.dark = CLUB_PAIRS[0].dark.map(c => [...c])
     this.bright = CLUB_PAIRS[0].bright.map(c => [...c])
-    this.state = null
+    this.state = {}   // rewritten by every step
   }
 
   clearLevels() { this.hist = []; this.pow = null; this.high = 0; this.slow = 0; this.fast = 0 }
@@ -315,6 +323,7 @@ export class ClubDirector {
    * One frame. feat: FeatureEngine output or null; kickAges: seconds since each new kick;
    * live: 0..1; wash: Club wash depth knob; strobe: Drop strobe knob; reduced:
    * prefers-reduced-motion; theme: six fixed role colours, or null for the Club pairs.
+   * Returns the same object every time, updated in place.
    */
   step(dt, {feat = null, kickAges = [], envPulse = null, live = 0, wash = 1, strobe = 0.2, reduced = false, theme = null} = {}) {
     dt = clamp(dt, 0, 0.5)
@@ -399,13 +408,13 @@ export class ClubDirector {
     const colors = washColors(this.dark, this.bright, lit, this.cols)
     const burst = reduced ? 0 : this.burst * lit
     const glow = clamp01((lit - CLUB.floor) / (1 - CLUB.floor))
-    this.state = {
-      section: s, pair: goalPair.id, pairName: goalPair.name, wash: lit, strobe: flash,
-      gain: master * (lerp(CLUB.dark, CLUB.bright, glow) + 0.3 * burst),
-      haze: master * (0.16 + 0.64 * glow + 0.2 * burst) * (s === 'build' ? 0.8 + 0.6 * this.lift : 1),
-      lift: s === 'build' ? this.lift : 0,
-      bpm: this.readout(dt), locked: this.locked, coasting: this.coasting, beat: this.beat, kickN: this.kickN, kickAge: this.t - this.lastHit, colors,
-    }
-    return this.state
+    const o = this.state
+    o.section = s; o.pair = goalPair.id; o.pairName = goalPair.name; o.wash = lit; o.strobe = flash
+    o.gain = master * (lerp(CLUB.dark, CLUB.bright, glow) + 0.3 * burst)
+    o.haze = master * (0.16 + 0.64 * glow + 0.2 * burst) * (s === 'build' ? 0.8 + 0.6 * this.lift : 1)
+    o.lift = s === 'build' ? this.lift : 0
+    o.bpm = this.readout(dt); o.locked = this.locked; o.coasting = this.coasting
+    o.beat = this.beat; o.kickN = this.kickN; o.kickAge = this.t - this.lastHit; o.colors = colors
+    return o
   }
 }

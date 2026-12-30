@@ -1,9 +1,19 @@
 // =====================================================================================
 //  SCENE — WebGL2 plumbing: 3D HDR pass, feedback ping-pong, bloom, composite.
+//
+//  The canvas and every render target are allocated once, for full resolution. A lower
+//  render scale only draws into the lower-left part ("region") of the same targets, and the
+//  final pass stretches it over the canvas. Changing the scale therefore allocates nothing
+//  and drops no frame. Each target remembers the region it was last drawn with, so trails
+//  carry over a change at the right place.
 // =====================================================================================
 import {VS, FS_TRAIL, FS_BRIGHT, FS_BLUR, FS_COMP} from './shaders.js'
 
 const WHITE = [1, 1, 1]
+const HAZE_RADII = [1, 2.2]
+// Target name -> size as a right shift of the full size.
+const TARGETS = {fb0: 0, fb1: 0, scene3d: 0, b1a: 2, b1b: 2, b2a: 3, b2b: 3, b3a: 4, b3b: 4}
+const shrink = (n, shift) => shift ? Math.max(2, n >> shift) : n
 
 export class Scene {
   constructor(canvas, {capture = false} = {}) {
@@ -32,7 +42,10 @@ export class Scene {
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     gl.bindVertexArray(null)
 
-    this.T = {}; this.RW = 0; this.RH = 0; this.cur = 0
+    this.T = {}; this.cur = 0
+    this.W = 0; this.H = 0            // canvas and target size
+    this.RW = 0; this.RH = 0          // size actually rendered (W, H times the render scale)
+    this.scale = 1
   }
 
   sh(type, src) {
@@ -66,7 +79,8 @@ export class Scene {
   target(w, h) {
     const gl = this.gl, t = this.tex(w, h), f = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0)
-    return {t, f, w, h}
+    // rw, rh: region in use. sx, sy, mx, my: what a shader needs to sample just that region.
+    return {t, f, w, h, rw: w, rh: h, sx: 1, sy: 1, mx: 1, my: 1}
   }
 
   clearFeedback() {
@@ -78,94 +92,169 @@ export class Scene {
     }
   }
 
+  /** Full-resolution size. Reallocates everything, so only for a real change of window size. */
   resize(w, h) {
-    if (w === this.RW && h === this.RH) return
+    if (w === this.W && h === this.H) return
     const gl = this.gl
-    this.RW = w; this.RH = h; this.canvas.width = w; this.canvas.height = h
+    this.W = w; this.H = h; this.canvas.width = w; this.canvas.height = h
     for (const k in this.T) { gl.deleteTexture(this.T[k].t); gl.deleteFramebuffer(this.T[k].f) }
-    this.T.fb0 = this.target(w, h); this.T.fb1 = this.target(w, h)
-    this.T.scene3d = this.target(w, h)
-    const w4 = Math.max(2, w >> 2), h4 = Math.max(2, h >> 2), w8 = Math.max(2, w >> 3), h8 = Math.max(2, h >> 3)
-    const w16 = Math.max(2, w >> 4), h16 = Math.max(2, h >> 4)
-    this.T.b3a = this.target(w16, h16); this.T.b3b = this.target(w16, h16)
-    this.T.b1a = this.target(w4, h4); this.T.b1b = this.target(w4, h4); this.T.b2a = this.target(w8, h8); this.T.b2b = this.target(w8, h8)
+    for (const k in TARGETS) this.T[k] = this.target(shrink(w, TARGETS[k]), shrink(h, TARGETS[k]))
+    this.setScale(this.scale)
     this.clearFeedback()
   }
 
-  pass(pr, tgt, setup) {
+  /** Render scale, 0..1. Costs nothing: the next frame just uses a smaller part of the targets. */
+  setScale(q) {
+    this.scale = q
+    this.RW = Math.max(2, Math.round(this.W * q))
+    this.RH = Math.max(2, Math.round(this.H * q))
+  }
+
+  /** Take the current render size as the region of a target about to be drawn. */
+  fit(k) {
+    const t = this.T[k], rw = shrink(this.RW, TARGETS[k]), rh = shrink(this.RH, TARGETS[k])
+    if (t.rw === rw && t.rh === rh) return t
+    t.rw = rw; t.rh = rh
+    t.sx = rw / t.w; t.sy = rh / t.h
+    // Half a texel inside, so filtering never picks up what is left outside the region.
+    t.mx = rw === t.w ? 1 : (rw - 0.5) / t.w
+    t.my = rh === t.h ? 1 : (rh - 0.5) / t.h
+    return t
+  }
+
+  /** Bind a fullscreen pass. tgt null = the canvas. Set the uniforms, then call fill(). */
+  begin(pr, tgt) {
     const gl = this.gl
     gl.disable(gl.BLEND)
     gl.bindVertexArray(this.quadVao)
     gl.useProgram(pr.p); gl.bindFramebuffer(gl.FRAMEBUFFER, tgt ? tgt.f : null)
-    const w = tgt ? tgt.w : this.RW, h = tgt ? tgt.h : this.RH
-    gl.viewport(0, 0, w, h); gl.uniform2f(pr.u.uRes, w, h); setup(pr.u); gl.drawArrays(gl.TRIANGLES, 0, 3)
+    const w = tgt ? tgt.rw : this.W, h = tgt ? tgt.rh : this.H
+    gl.viewport(0, 0, w, h); gl.uniform2f(pr.u.uRes, w, h)
+    return pr.u
   }
 
-  bind(u, unit, t) {
-    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t)
-    if (u) gl.uniform1i(u, unit)
+  fill() { this.gl.drawArrays(this.gl.TRIANGLES, 0, 3) }
+
+  /** Bind a target as a source texture together with its region. */
+  source(loc, regionLoc, unit, src) {
+    const gl = this.gl; gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, src.t)
+    if (loc) gl.uniform1i(loc, unit)
+    if (regionLoc) gl.uniform4f(regionLoc, src.sx, src.sy, src.mx, src.my)
   }
 
-  finishPost(dst, post) {
-    const gl = this.gl, T = this.T
+  bright(dst, src, spread, thr) {
+    const u = this.begin(this.P.bright, dst), gl = this.gl
+    this.source(u.uSrc, u.uSrcR, 0, src)
+    gl.uniform2f(u.uTexel, spread / src.w, spread / src.h); gl.uniform1f(u.uThr, thr)
+    this.fill()
+  }
+
+  /** Separable blur of a, with b as the scratch target. */
+  blur(a, b, r) {
+    const gl = this.gl
+    let u = this.begin(this.P.blur, b)
+    this.source(u.uSrc, u.uSrcR, 0, a); gl.uniform2f(u.uDir, r / a.w, 0); this.fill()
+    u = this.begin(this.P.blur, a)
+    this.source(u.uSrc, u.uSrcR, 0, b); gl.uniform2f(u.uDir, 0, r / a.h); this.fill()
+  }
+
+  finishPost(dst, post, haze) {
+    const gl = this.gl
     const thr = post.uBloomThr != null ? post.uBloomThr : 0.12
-    this.pass(this.P.bright, T.b1a, u => { this.bind(u.uSrc, 0, dst.t); gl.uniform2f(u.uTexel, 1 / dst.w, 1 / dst.h); gl.uniform1f(u.uThr, thr) })
-    this.pass(this.P.blur, T.b1b, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uDir, 1 / T.b1a.w, 0) })
-    this.pass(this.P.blur, T.b1a, u => { this.bind(u.uSrc, 0, T.b1b.t); gl.uniform2f(u.uDir, 0, 1 / T.b1a.h) })
-    this.pass(this.P.bright, T.b2a, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uTexel, .5 / T.b1a.w, .5 / T.b1a.h); gl.uniform1f(u.uThr, 0) })
-    this.pass(this.P.blur, T.b2b, u => { this.bind(u.uSrc, 0, T.b2a.t); gl.uniform2f(u.uDir, 2 / T.b2a.w, 0) })
-    this.pass(this.P.blur, T.b2a, u => { this.bind(u.uSrc, 0, T.b2b.t); gl.uniform2f(u.uDir, 0, 2 / T.b2a.h) })
+    const b1a = this.fit('b1a'), b1b = this.fit('b1b'), b2a = this.fit('b2a'), b2b = this.fit('b2b')
+    this.bright(b1a, dst, 1, thr)
+    this.blur(b1a, b1b, 1)
+    this.bright(b2a, b1a, 0.5, 0)
+    this.blur(b2a, b2b, 2)
     // Club haze only: two rounds of a wide blur at 1/16 size.
-    if (post.uHaze > 0.001) {
-      this.pass(this.P.bright, T.b3a, u => { this.bind(u.uSrc, 0, T.b2a.t); gl.uniform2f(u.uTexel, .5 / T.b2a.w, .5 / T.b2a.h); gl.uniform1f(u.uThr, 0) })
-      for (const r of [1, 2.2]) {
-        this.pass(this.P.blur, T.b3b, u => { this.bind(u.uSrc, 0, T.b3a.t); gl.uniform2f(u.uDir, r / T.b3a.w, 0) })
-        this.pass(this.P.blur, T.b3a, u => { this.bind(u.uSrc, 0, T.b3b.t); gl.uniform2f(u.uDir, 0, r / T.b3a.h) })
-      }
+    const b3a = this.fit('b3a')
+    if (haze) {
+      const b3b = this.fit('b3b')
+      this.bright(b3a, b2a, 0.5, 0)
+      for (let i = 0; i < HAZE_RADII.length; i++) this.blur(b3a, b3b, HAZE_RADII[i])
     }
-    this.pass(this.P.comp, null, u => {
-      this.bind(u.uFb, 0, dst.t); this.bind(u.uB1, 1, T.b1a.t); this.bind(u.uB2, 2, T.b2a.t); this.bind(u.uB3, 3, T.b3a.t)
-      for (const k in post) {
-        const loc = u[k], v = post[k]
-        if (!loc || v == null) continue
-        if (typeof v === 'number') gl.uniform1f(loc, v)
-        else gl.uniform3f(loc, v[0], v[1], v[2])
-      }
-    })
+    const u = this.begin(this.P.comp, null)
+    this.source(u.uFb, u.uFbR, 0, dst); this.source(u.uB1, u.uB1R, 1, b1a)
+    this.source(u.uB2, u.uB2R, 2, b2a); this.source(u.uB3, u.uB3R, 3, b3a)
+    for (const k in post) {
+      const loc = u[k], v = post[k]
+      if (!loc || v == null) continue
+      if (typeof v === 'number') gl.uniform1f(loc, v)
+      else gl.uniform3f(loc, v[0], v[1], v[2])
+    }
+    this.fill()
   }
 
-  /** Render a v3 3D fly-through world into HDR buffer -> feedback trails -> bloom -> grade */
-  render3D(drawWorldFn, trailU, post) {
+  /**
+   * Render a v3 3D fly-through world into HDR buffer -> feedback trails -> bloom -> grade.
+   * haze: run the wide haze blur. Fixed per style, so the work never follows the music.
+   */
+  render3D(drawWorldFn, trailU, post, haze) {
     const gl = this.gl, T = this.T
     if (!T.scene3d) return
     // 1. Render 3D additive geometry into HDR scene3d target
-    gl.bindFramebuffer(gl.FRAMEBUFFER, T.scene3d.f)
-    gl.viewport(0, 0, T.scene3d.w, T.scene3d.h)
+    const world = this.fit('scene3d')
+    gl.bindFramebuffer(gl.FRAMEBUFFER, world.f)
+    gl.viewport(0, 0, world.rw, world.rh)
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.ONE, gl.ONE)
-    drawWorldFn(T.scene3d.w, T.scene3d.h)
+    drawWorldFn(world.rw, world.rh)
     gl.bindVertexArray(null)
     gl.disable(gl.BLEND)
 
     // 2. Combine with previous ping-pong frame for smooth neon trails
-    const src = this.cur ? T.fb1 : T.fb0, dst = this.cur ? T.fb0 : T.fb1
-    this.pass(this.P.trail, dst, u => {
-      this.bind(u.uCur, 0, T.scene3d.t)
-      this.bind(u.uPrev, 1, src.t)
-      gl.uniform1f(u.uDecay, trailU.uDecay)
-      gl.uniform1f(u.uTrailShift, trailU.uTrailShift)
-      const tt = trailU.uTrailTint || WHITE
-      gl.uniform3f(u.uTrailTint, tt[0], tt[1], tt[2])
-      gl.uniform1f(u.uIntensity, trailU.uIntensity)
-      gl.uniform1f(u.uBoardFade, trailU.uBoardFade)
-      // HDR targets keep linear light; only an RGBA8 fallback needs the old soft cap.
-      gl.uniform1f(u.uSoftCap, this.hdr ? 0 : 1)
-    })
+    const src = this.cur ? T.fb1 : T.fb0, dst = this.fit(this.cur ? 'fb0' : 'fb1')
+    const u = this.begin(this.P.trail, dst)
+    this.source(u.uCur, u.uCurR, 0, world)
+    this.source(u.uPrev, u.uPrevR, 1, src)
+    gl.uniform1f(u.uDecay, trailU.uDecay)
+    gl.uniform1f(u.uTrailShift, trailU.uTrailShift)
+    const tt = trailU.uTrailTint || WHITE
+    gl.uniform3f(u.uTrailTint, tt[0], tt[1], tt[2])
+    gl.uniform1f(u.uIntensity, trailU.uIntensity)
+    gl.uniform1f(u.uBoardFade, trailU.uBoardFade)
+    // HDR targets keep linear light; only an RGBA8 fallback needs the old soft cap.
+    gl.uniform1f(u.uSoftCap, this.hdr ? 0 : 1)
+    this.fill()
     this.cur ^= 1
 
     // 3. Shared bloom + chroma + tonemap + grain + vignette
-    this.finishPost(dst, post)
+    this.finishPost(dst, post, haze)
+  }
+}
+
+/** GPU time of every 8th frame (EXT_disjoint_timer_query_webgl2). Does nothing where the browser has no timers. */
+export class GpuTimer {
+  constructor(gl) {
+    this.gl = gl
+    this.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+    this.free = this.ext ? [0, 1, 2, 3].map(() => gl.createQuery()) : []
+    this.busy = []
+    this.open = null
+    this.tick = 0
+  }
+
+  begin() {
+    if (!this.ext || ++this.tick % 8 || !this.free.length) return
+    this.open = this.free.pop()
+    this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, this.open)
+  }
+
+  end() {
+    if (!this.open) return
+    this.gl.endQuery(this.ext.TIME_ELAPSED_EXT)
+    this.busy.push(this.open)
+    this.open = null
+  }
+
+  /** A finished measurement in ms, or 0. Never waits for the GPU. */
+  poll() {
+    const gl = this.gl, q = this.busy[0]
+    if (!q || !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) return 0
+    this.free.push(this.busy.shift())
+    if (gl.getParameter(this.ext.GPU_DISJOINT_EXT)) return 0
+    return gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6
   }
 }

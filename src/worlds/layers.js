@@ -8,6 +8,8 @@
 //  the stack stays readable without hiding its depth. Wires run through all layers, like the
 //  PCB's vias, and tie them together. Placement depends on flight distance only.
 // =====================================================================================
+import {mat4Set} from '../fly3d.js'
+
 const mod = (a, n) => ((a % n) + n) % n
 const hash = x => { const s = Math.sin(x * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s) }
 
@@ -29,48 +31,67 @@ export const LAYER_GAP = 0.78      // flight distance between layers at Layer sp
 const JITTER = 0.24                // depth offset inside a layer, as a share of the gap
 const TILT = 0.10                  // largest turn of a facing sheet (rad)
 
-/** Column-major T(x, y, z) · Ry · Rx · Rz · S. */
-function place(x, y, z, ry, rx, rz, s) {
+/** Column-major T(x, y, z) · Ry · Rx · Rz · S, written into `out`. */
+function place(out, x, y, z, ry, rx, rz, s) {
   const cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx), cz = Math.cos(rz), sz = Math.sin(rz)
-  return new Float32Array([
+  return mat4Set(out,
     (cy * cz + sy * sx * sz) * s, cx * sz * s, (-sy * cz + cy * sx * sz) * s, 0,
     (-cy * sz + sy * sx * cz) * s, cx * cz * s, (sy * sz + cy * sx * cz) * s, 0,
     sy * cx, -sx, cy * cx, 0,
     x, y, z, 1,
-  ])
+  )
 }
 
+const newSheet = () => ({id: 0, dist: 0, scale: 1, veil: 0, facing: true, sh: null, model: new Float32Array(16)})
+const layers = {n: 0, at: []}
+
 /**
- * Layers in view, far to near: [{k, dist, sheets: [{id, dist, scale, veil, facing, model}]}].
+ * Layers in view, far to near: {n, at: [{k, dist, n, sheets: [{id, dist, scale, veil, facing, model}]}]}.
+ * Only the first n entries of `at` and of `sheets` count. Reused result: valid until the next call.
  * `unit` is the width of an unscaled sheet. `id` counts sheets along the whole flight.
+ * `sh` is free for the world to note what a sheet shows.
  */
 export function flightLayers(flyZ, fogEnd, gap, density, unit) {
-  const out = []
+  let count = 0
   for (let k = Math.ceil((flyZ + fogEnd) / gap); k * gap > flyZ - 2.4; k--) {
     const dist = k * gap - flyZ, layout = LAYOUT[mod(k, LAYER_COUNT)]
     // Every pass through the eight layouts is mirrored differently.
     const pass = Math.floor(k / LAYER_COUNT), mx = hash(pass * 3.1 + 7) < 0.5 ? -1 : 1, my = hash(pass * 5.7 + 2) < 0.5 ? -1 : 1
-    const show = Math.max(1, Math.round(layout.length * density)), sheets = []
+    const show = Math.max(1, Math.round(layout.length * density))
+    const layer = layers.at[count] || (layers.at[count] = {k: 0, dist: 0, n: 0, sheets: []}), {sheets} = layer
+    let n = 0
     for (let i = 0; i < show; i++) {
-      const [x, y, w, veil, turn] = layout[i], h = n => hash(k * 4.37 + i * 1.93 + n * 0.71)
-      const d = dist + (h(1) - 0.5) * 2 * JITTER * gap
+      const spot = layout[i], x = spot[0], y = spot[1], w = spot[2], veil = spot[3], turn = spot[4]
+      const seed = k * 4.37 + i * 1.93, h2 = hash(seed + 2 * 0.71)
+      const d = dist + (hash(seed + 0.71) - 0.5) * 2 * JITTER * gap
       const near = turn ? -w / 2 : 0
       if (d < near || d > fogEnd) continue
-      let ry = (h(2) - 0.5) * 2 * TILT, rx = (h(3) - 0.5) * TILT, rz = (h(4) - 0.5) * TILT, px = x * mx, py = y * my
-      if (turn === 'wall') { ry = -mx * (1.40 + 0.1 * h(2)); rx = 0; rz *= 0.4 }
+      let ry = (h2 - 0.5) * 2 * TILT, rx = (hash(seed + 3 * 0.71) - 0.5) * TILT, rz = (hash(seed + 4 * 0.71) - 0.5) * TILT
+      if (turn === 'wall') { ry = -mx * (1.40 + 0.1 * h2); rx = 0; rz *= 0.4 }
       if (turn === 'floor') { ry = 0; rx = -1.42 * my; rz *= 0.5 }
-      sheets.push({id: k * 4 + i, dist: d, scale: w / unit, veil, facing: !turn, model: place(px, py, -d, ry, rx, rz, w / unit)})
+      const s = sheets[n] || (sheets[n] = newSheet())
+      s.id = k * 4 + i; s.dist = d; s.scale = w / unit; s.veil = veil; s.facing = !turn
+      place(s.model, x * mx, y * my, -d, ry, rx, rz, w / unit)
+      // Insert far to near. A layer never holds more than four sheets.
+      let j = n++
+      for (; j > 0 && sheets[j - 1].dist < d; j--) sheets[j] = sheets[j - 1]
+      sheets[j] = s
     }
-    sheets.sort((a, b) => b.dist - a.dist)
-    out.push({k, dist, sheets})
+    layer.k = k; layer.dist = dist; layer.n = n
+    count++
   }
-  return out
+  layers.n = count
+  return layers
 }
 
-/** Paper dissolves only right at the lens, so the camera really passes through it. */
+const layered = {}
+/** Paper dissolves only right at the lens, so the camera really passes through it. Reused result. */
 export const layerFrame = frame => {
-  const fogEnd = frame.fogEnd * 1.2
-  return {...frame, fogEnd, fogStart: fogEnd * 0.22, nearFade0: 0.10, nearFade1: 0.62}
+  const f = Object.assign(layered, frame)
+  f.fogEnd = frame.fogEnd * 1.2
+  f.fogStart = f.fogEnd * 0.22
+  f.nearFade0 = 0.10; f.nearFade1 = 0.62
+  return f
 }
 
 /** Dim what is already drawn behind a sheet. `quad` is a unit quad VAO of shape 5. */
@@ -121,18 +142,22 @@ export function buildThroughWires(fly, seed, {bundles = 11, roles = [4, 1, 0]} =
   return lines.map((l, i) => ({lines: fly.createLineVAO(new Float32Array(l)), nodes: fly.createQuadVAO(new Float32Array(nodes[i]))}))
 }
 
+function drawWire(gl, p, v, model, hue, alpha) {
+  gl.useProgram(p.p)
+  gl.uniform2f(p.u.uPen, 0, 0)
+  gl.uniform1f(p.u.uAlphaMul, alpha)
+  gl.uniform1f(p.u.uHue, hue)
+  gl.uniformMatrix4fv(p.u.uModel, false, model)
+  gl.bindVertexArray(v.vao)
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.count)
+}
+
+const wireModel = new Float32Array(16)
 /** Draw the wires between layer k and the next one. The programs must already be bound. */
 export function drawThroughWires(fly, wires, k, flyZ, gap, hue, alpha) {
   const {gl, progLine, progQuad} = fly, i = mod(k, LAYER_COUNT)
   // Depth is stored in layer units, so the model scales it by the gap.
-  const m = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -gap, 0, 0, 0, flyZ - (k - i) * gap, 1])
-  for (const [p, v] of [[progLine, wires[i].lines], [progQuad, wires[i].nodes]]) {
-    gl.useProgram(p.p)
-    gl.uniform2f(p.u.uPen, 0, 0)
-    gl.uniform1f(p.u.uAlphaMul, alpha)
-    gl.uniform1f(p.u.uHue, hue)
-    gl.uniformMatrix4fv(p.u.uModel, false, m)
-    gl.bindVertexArray(v.vao)
-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.count)
-  }
+  mat4Set(wireModel, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -gap, 0, 0, 0, flyZ - (k - i) * gap, 1)
+  drawWire(gl, progLine, wires[i].lines, wireModel, hue, alpha)
+  drawWire(gl, progQuad, wires[i].nodes, wireModel, hue, alpha)
 }

@@ -27,12 +27,20 @@ const HOP = 128
 const FFTN = 256
 const CAP = 4096
 export const ANALYSER_N = 4096
+// The worklet measures every 128 samples but posts up to 4 measurements in one message.
+// A rise (bandFlux above BATCH_RISE) goes out at once, so onsets and kicks never wait.
+const BATCH = 4
+const BATCH_RISE = 0.25
+const FIELDS = 8                 // t, bass, mid, high, rms, flux, fftFlux, sub
+const FLUX_N = 36
 
 export const WORKLET = `
 const TAU = Math.PI * 2
 class PcbvizAnalyse extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super()
+    this.batch = options && options.processorOptions && options.processorOptions.batch || 1
+    this.out = new Float64Array(1 + this.batch * ${FIELDS})   // count, then the packets; copied by postMessage
     const sr = sampleRate
     this.hop = ${HOP}
     this.fftN = ${FFTN}
@@ -103,7 +111,10 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
   }
   process(inputs) {
     const inp = inputs[0]
-    if (!inp || !inp[0]) return true
+    if (!inp || !inp[0]) {
+      if (this.out[0]) { this.port.postMessage(this.out); this.out[0] = 0 }   // source gone: send the rest
+      return true
+    }
     const a = inp[0], b = inp[1]
     for (let i = 0; i < a.length; i++) {
       const x = b ? 0.5 * (a[i] + b[i]) : a[i]
@@ -137,12 +148,12 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
           this.sinceFft = 0
         }
         const tEnd = currentTime + (i + 1) / sampleRate
-        this.port.postMessage({
-          t: tEnd - (this.hop * 0.5) / sampleRate,
-          bass: this.eL * inv, mid: this.eM * inv, high: this.eH * inv,
-          rms: Math.sqrt(Math.max(0, this.eR * inv)),
-          flux: bandFlux, fftFlux, sub: this.eS * inv,
-        })
+        const o = this.out, at = 1 + o[0] * ${FIELDS}
+        o[at] = tEnd - (this.hop * 0.5) / sampleRate
+        o[at + 1] = this.eL * inv; o[at + 2] = this.eM * inv; o[at + 3] = this.eH * inv
+        o[at + 4] = Math.sqrt(Math.max(0, this.eR * inv))
+        o[at + 5] = bandFlux; o[at + 6] = fftFlux; o[at + 7] = this.eS * inv
+        if (++o[0] >= this.batch || bandFlux > ${BATCH_RISE}) { this.port.postMessage(o); o[0] = 0 }
         this.n = 0
         this.eL = this.eM = this.eH = this.eR = this.eS = 0
       }
@@ -152,10 +163,6 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
 }
 registerProcessor('pcbviz-analyse', PcbvizAnalyse)`
 
-const median = (src, n) => {
-  const a = src.slice(0, n).sort((x, y) => x - y)
-  return a[n >> 1] || 0
-}
 
 // Music, not a call: every voice filter off.
 const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainControl: false}
@@ -225,8 +232,9 @@ export class AudioEngine {
     this.rmsPeak = 1e-4
     this.levelHold = 0
     this.drive = 0
-    this.fluxWin = []
-    this.fftWin = []
+    this.fluxWin = new Float64Array(FLUX_N)   // ring of the last fluxes, for their median
+    this.fluxSort = new Float64Array(FLUX_N)
+    this.fluxN = 0
     this.prevFlux = 0
     this.lastOnsetT = -1
     this.onsets = []
@@ -246,6 +254,12 @@ export class AudioEngine {
     this.kicks = new KickTracker()
     this.pulse = new PulseTracker()
     this.glitch = 0
+    // Reused every packet or frame, so steady playback leaves little for the garbage collector.
+    this.pkt = {t: 0, bass: 0, mid: 0, high: 0, rms: 0, flux: 0, fftFlux: 0, sub: 0}
+    this.level = {bass: 0, mid: 0, high: 0, rms: 0}
+    this.agePool = []
+    this.hint = {bpm: 0, onsetDensity: 0}
+    this.acX = new Float32Array(0); this.acR = new Float32Array(0)
     this.out = {
       bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false,
       beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
@@ -267,12 +281,12 @@ export class AudioEngine {
         const url = URL.createObjectURL(new Blob([WORKLET], {type: 'application/javascript'}))
         await this.ctx.audioWorklet.addModule(url)
         URL.revokeObjectURL(url)
-        this.wk = new AudioWorkletNode(this.ctx, 'pcbviz-analyse', {numberOfOutputs: 1, outputChannelCount: [1]})
+        this.wk = new AudioWorkletNode(this.ctx, 'pcbviz-analyse', {numberOfOutputs: 1, outputChannelCount: [1], processorOptions: {batch: BATCH}})
         const mute = this.ctx.createGain()
         mute.gain.value = 0
         this.wk.connect(mute)
         mute.connect(this.ctx.destination)
-        this.wk.port.onmessage = e => this.onPacket(e.data)
+        this.wk.port.onmessage = e => this.onBatch(e.data)
       } catch (err) {
         console.info('AudioWorklet unavailable, using a short AnalyserNode hop', err)
         this.wk = null
@@ -318,8 +332,7 @@ export class AudioEngine {
     this.hCount = 0
     this.hWrite = 0
     this.onsets = []
-    this.fluxWin = []
-    this.fftWin = []
+    this.fluxN = 0
     this.bpm = 0
     this.heldBpm = 0
     this.conf = 0
@@ -351,7 +364,8 @@ export class AudioEngine {
     const now = this.lastPacketT
     let n = 0
     for (let i = this.onsets.length - 1; i >= 0 && now - this.onsets[i].t < 4; i--) n++
-    return f.push(mag, this.fTime, this.ctx.currentTime, dt, {bpm: this.conf > 0.14 ? this.bpm : 0, onsetDensity: n / 4})
+    this.hint.bpm = this.conf > 0.14 ? this.bpm : 0; this.hint.onsetDensity = n / 4
+    return f.push(mag, this.fTime, this.ctx.currentTime, dt, this.hint)
   }
 
   set(kind, label) { this.kind = kind; this.label = label; this.onChange(kind, label) }
@@ -463,22 +477,49 @@ export class AudioEngine {
     })
   }
 
+  /** One worklet message: packet count, then the packets. `shift` moves their times. */
+  onBatch(a, shift = 0) {
+    const p = this.pkt
+    for (let i = 0, at = 1; i < a[0]; i++, at += FIELDS) {
+      p.t = a[at] + shift
+      p.bass = a[at + 1]; p.mid = a[at + 2]; p.high = a[at + 3]; p.rms = a[at + 4]
+      p.flux = a[at + 5]; p.fftFlux = a[at + 6]; p.sub = a[at + 7]
+      this.onPacket(p)
+    }
+  }
+
+  /** Band envelope against its own recent peak. */
+  follow(key, value, dt) {
+    this.peak[key] = Math.max(value, this.peak[key] * Math.exp(-dt / 3.2), 1e-6)
+    const raw = clamp(value / this.peak[key], 0, 1)
+    const k = 1 - Math.exp(-dt / (raw > this.env[key] ? 0.005 : 0.12))
+    this.env[key] += (raw - this.env[key]) * k
+    return this.env[key]
+  }
+
+  /** Median of the last FLUX_N fluxes (insertion sort into a kept array). */
+  fluxMedian(flux) {
+    this.fluxWin[this.fluxN++ % FLUX_N] = flux
+    const n = Math.min(this.fluxN, FLUX_N), s = this.fluxSort
+    for (let i = 0; i < n; i++) {
+      const v = this.fluxWin[i]
+      let j = i - 1
+      for (; j >= 0 && s[j] > v; j--) s[j + 1] = s[j]
+      s[j + 1] = v
+    }
+    return s[n >> 1] || 0
+  }
+
+  /** One analysis packet. The object is reused by the caller, so nothing may keep it. */
   onPacket(p) {
     if (!p || !isFinite(p.t)) return
     const dt = this.lastPacketT < 0 ? HOP / (this.ctx ? this.ctx.sampleRate : 48000) : Math.max(1e-4, Math.min(.05, p.t - this.lastPacketT))
     this.lastPacketT = p.t
     this.kicks.push(p.t, p.sub ?? p.bass, p.rms)
     this.pulse.push(p.t, p.sub ?? p.bass, p.mid, p.high)
-    const envOf = (key, value) => {
-      this.peak[key] = Math.max(value, this.peak[key] * Math.exp(-dt / 3.2), 1e-6)
-      const raw = clamp(value / this.peak[key], 0, 1)
-      const k = 1 - Math.exp(-dt / (raw > this.env[key] ? 0.005 : 0.12))
-      this.env[key] += (raw - this.env[key]) * k
-      return this.env[key]
-    }
-    const bass = envOf('bass', p.bass)
-    const mid = envOf('mid', p.mid)
-    const high = envOf('high', p.high)
+    const bass = this.follow('bass', p.bass, dt)
+    const mid = this.follow('mid', p.mid, dt)
+    const high = this.follow('high', p.high, dt)
     const audible = p.rms >= 0.0015
     const norm = audible ? clamp(p.rms / Math.max(this.rmsPeak, 1e-6), 0, 1) : 0
     if (audible) this.rmsPeak = Math.max(p.rms, this.rmsPeak * Math.exp(-dt / 3), 0.0015)
@@ -495,9 +536,7 @@ export class AudioEngine {
     this.hCount++
 
     const flux = p.flux + (p.fftFlux > 0 ? p.fftFlux * 0.85 : 0)
-    this.fluxWin.push(flux)
-    if (this.fluxWin.length > 36) this.fluxWin.shift()
-    const med = median(this.fluxWin, this.fluxWin.length)
+    const med = this.fluxMedian(flux)
     const sens = this.cfg && isFinite(this.cfg.onsetSens) ? this.cfg.onsetSens : 1
     const th = med * (0.85 + sens * 0.7) + 0.03 + sens * 0.02
     const rising = flux >= this.prevFlux
@@ -528,7 +567,8 @@ export class AudioEngine {
     const R = this.rate
     const L = Math.min(n - 2, Math.round(7 * R))
     if (L < R) { this.conf *= 0.8; return }
-    const x = new Float32Array(L)
+    if (this.acX.length < L) this.acX = new Float32Array(L)
+    const x = this.acX
     let mean = 0
     for (let i = 0; i < L; i++) { x[i] = this.histAt(i); mean += x[i] }
     mean /= L
@@ -538,7 +578,8 @@ export class AudioEngine {
     const minLag = Math.max(2, Math.floor(60 / 185 * R))
     const maxLag = Math.min(L - 2, Math.ceil(60 / 62 * R))
     if (maxLag <= minLag + 2) return
-    const r = new Float32Array(maxLag + 2)
+    if (this.acR.length < maxLag + 2) this.acR = new Float32Array(maxLag + 2)
+    const r = this.acR
     for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
       let s = 0
       for (let i = 0; i < L - lag; i++) s += x[i] * x[i + lag]
@@ -655,20 +696,25 @@ export class AudioEngine {
     if (Math.abs(err) < 0.2) this.shiftOrigin(err * 0.6 * (60 / this.bpm))
   }
 
+  /** Mix of history slots a and b, written to this.level. */
+  blend(a, b, k) {
+    const o = this.level
+    o.bass = this.hBass[a] + (this.hBass[b] - this.hBass[a]) * k
+    o.mid = this.hMid[a] + (this.hMid[b] - this.hMid[a]) * k
+    o.high = this.hHigh[a] + (this.hHigh[b] - this.hHigh[a]) * k
+    o.rms = this.hRms[a] + (this.hRms[b] - this.hRms[a]) * k
+    return o
+  }
+
+  /** Band levels at an audio time. The result is reused by the next call. */
   sample(time) {
     const n = Math.min(this.hCount, this.cap)
-    if (n === 0) return {bass: 0, mid: 0, high: 0, rms: 0}
+    if (n === 0) { const o = this.level; o.bass = o.mid = o.high = o.rms = 0; return o }
     const start = this.hCount >= this.cap ? this.hWrite : 0
     const at = i => this.ht[(start + i) % this.cap]
-    if (time <= at(0)) {
-      const i = start
-      return {bass: this.hBass[i], mid: this.hMid[i], high: this.hHigh[i], rms: this.hRms[i]}
-    }
+    if (time <= at(0)) return this.blend(start, start, 0)
     const last = n - 1
-    if (time >= at(last)) {
-      const i = (start + last) % this.cap
-      return {bass: this.hBass[i], mid: this.hMid[i], high: this.hHigh[i], rms: this.hRms[i]}
-    }
+    if (time >= at(last)) return this.blend((start + last) % this.cap, (start + last) % this.cap, 0)
     let lo = 0, hi = last
     while (lo < hi) {
       const mid = (lo + hi) >> 1
@@ -679,20 +725,15 @@ export class AudioEngine {
     const t0 = at(i0), t1 = at(i1)
     const k = t1 > t0 ? clamp((time - t0) / (t1 - t0), 0, 1) : 1
     const A = (start + i0) % this.cap, B = (start + i1) % this.cap
-    const mix = (x, y) => x + (y - x) * k
-    return {
-      bass: mix(this.hBass[A], this.hBass[B]),
-      mid: mix(this.hMid[A], this.hMid[B]),
-      high: mix(this.hHigh[A], this.hHigh[B]),
-      rms: mix(this.hRms[A], this.hRms[B]),
-    }
+    return this.blend(A, B, k)
   }
 
+  /** One frame. Returns this.out, updated in place; its kickAges and pulse are valid until the next call. */
   update(dt) {
     this.t += dt
     dt = Math.max(0, Math.min(0.1, dt))
     const o = this.out
-    o.kickAges = []
+    o.kickAges.length = 0
     o.pulse = null
     let bass = 0, mid = 0, high = 0, kick = 0, beat = false, phase = 0, onsetV = 0
     const silent = this.kind === 'ambient' || !this.ctx || this.lastPacketT < 0
@@ -703,7 +744,12 @@ export class AudioEngine {
       const heard = this.ctx.currentTime - delay + lead
       const s = this.sample(heard)
       bass = s.bass; mid = s.mid; high = s.high
-      o.kickAges = this.kicks.take(heard).map(h => ({age: heard - h.t, s: h.s}))
+      const hits = this.kicks.take(heard)
+      for (let i = 0; i < hits.length; i++) {
+        const a = this.agePool[i] || (this.agePool[i] = {age: 0, s: 0})
+        a.age = heard - hits[i].t; a.s = hits[i].s
+        o.kickAges.push(a)
+      }
       o.pulse = this.pulse.read(heard)
       const tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
       if (tempoOk) {
