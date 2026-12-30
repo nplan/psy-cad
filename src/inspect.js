@@ -61,9 +61,10 @@ export function createInspector({audio, state, stepFrame}) {
   let pcm = null, rate = 48000, block = null, processor = null, analyser = null, clock = null
   let blocks = 0, steps = 0, last = null
   let beats = 0, lastBeatT = -1e9, haloPeak = 0, kickPeak = 0
+  let washPeak = 0, washMin = 1, clubKickT = -1e9
   let trace = []
 
-  const reset = () => { blocks = steps = beats = 0; lastBeatT = -1e9; haloPeak = kickPeak = 0; trace = []; last = null }
+  const reset = () => { blocks = steps = beats = 0; lastBeatT = clubKickT = -1e9; haloPeak = kickPeak = 0; trace = []; last = null }
 
   function feedUntil(t) {
     while ((blocks + 1) * QUANTUM <= t * rate + 1e-6) {
@@ -96,7 +97,8 @@ export function createInspector({audio, state, stepFrame}) {
 
     /** Advance n frames at exactly 1/60 s, feeding audio up to each frame's time. */
     step(n = 1) {
-      haloPeak = kickPeak = 0
+      haloPeak = kickPeak = washPeak = 0
+      washMin = 1
       for (let i = 0; i < n; i++) {
         steps++
         const t = steps * INSPECT_DT
@@ -105,6 +107,11 @@ export function createInspector({audio, state, stepFrame}) {
         if (last.raw.beat) { beats++; lastBeatT = t }
         haloPeak = Math.max(haloPeak, last.halo)
         kickPeak = Math.max(kickPeak, last.kick)
+        if (last.club) {
+          washPeak = Math.max(washPeak, last.club.wash)
+          washMin = Math.min(washMin, last.club.wash)
+          if (last.raw.kickAges.length) clubKickT = t
+        }
         const c = state.cam
         trace.push([...c.pos, ...c.look, c.bank, c.fov])
       }
@@ -113,7 +120,7 @@ export function createInspector({audio, state, stepFrame}) {
 
     read() {
       if (!last) return null
-      const {raw, mood, halo, kick} = last, f = raw.feat, t = steps * INSPECT_DT
+      const {raw, mood, halo, kick, club} = last, f = raw.feat, t = steps * INSPECT_DT
       const key = f && mood.key ? mood.key : null
       return {
         t, step: steps,
@@ -127,6 +134,12 @@ export function createInspector({audio, state, stepFrame}) {
           beat: t - lastBeatT < BEAT_FLASH, beatCount: beats, beatPhase: raw.beatPhase,
           halo, haloPeak, kick, kickPeak, bands: [...mood.bands],
         },
+        // Club style only: what the lighting desk decided.
+        ...(club && {club: {
+          section: club.section, pair: club.pair, pairName: club.pairName,
+          wash: club.wash, washPeak, washMin, strobe: club.strobe, gain: club.gain, haze: club.haze,
+          bpm: club.bpm, kick: t - clubKickT < BEAT_FLASH, color: [...club.colors[0]],
+        }}),
       }
     },
 

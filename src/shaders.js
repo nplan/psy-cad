@@ -62,7 +62,10 @@ void main(){ vec2 uv = gl_FragCoord.xy/uRes;
   o = vec4(c, 1.); }`
 
 export const FS_COMP = COMMON + `
-uniform sampler2D uFb, uB1, uB2;
+uniform sampler2D uFb, uB1, uB2, uB3;
+// Club haze: a very wide blur of the lit lines themselves. 0 (Mood) is off. It has no
+// ambient term, so space with no light near it stays pure black.
+uniform float uHaze;
 uniform float uChroma, uExposure, uSaturation, uTime, uGlitch, uHalo, uBloom, uGrain, uVignette;
 // Colour fringe ends, both on the joyful arc (indigo side / pink side). The fringe is
 // luminance-only and tinted with these, so it never adds red, green or cyan edges.
@@ -95,6 +98,7 @@ void main(){
   // Beat halo: a soft, rate-limited bloom swell around lit lines only. Bloom comes
   // from geometry, so black stays black and the frame never flashes as a whole.
   col += bl * (1. + .22 * uHalo) * uBloom;
+  if (uHaze > .001) col += texture(uB3, uv).rgb * uHaze;
   if (uGlitch > .05) col *= 1. + uGlitch * .45;
   col = toneMap(col * uExposure);
   float lum = dot(col, LW);

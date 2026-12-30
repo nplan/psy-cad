@@ -6,7 +6,7 @@ import http from 'node:http'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
-import {ALL_KNOBS, PALETTES, canonicalSampleId} from '../src/config.js'
+import {ALL_KNOBS, CHOICES, PALETTES, canonicalSampleId} from '../src/config.js'
 import {styleEvents, clubEvents, renderEvents} from './test-synth.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -23,14 +23,17 @@ Usage: node tools/inspect.mjs [options]
                           tables-sdf|tables, code
   --audio <spec>          silence (default)
                           synthetic:bpm=128,key=A,mode=minor,energy=0.75[,structure=steady|club]
-                            club = groove -> breakdown -> build -> drop, scaled to --seconds
+                            club = groove -> breakdown -> build -> blackout -> drop, scaled to
+                            --seconds (16 s at 128 BPM puts every change on a bar line)
                           path to an audio file (.wav .mp3 .ogg ...), looped if short
   --compare <A> <B>       two audio specs on the same world and timeline, side by side
                           (same as --audioA <A> --audioB <B>)
   --seconds <n>           length of the run (default 6)
   --fps <n>               captured frames per second, up to ${SIM_HZ} (default 2)
   --size <WxH>            render size (default 1280x720)
-  --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=)
+  --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=,
+                          reactivityStyle=mood|club)
+  --reduced-motion        emulate prefers-reduced-motion: reduce
   --out <dir>             output folder (default shots/inspect-<timestamp>)
   --help
 
@@ -70,6 +73,7 @@ function parseArgs(argv) {
     else if (flag === '--fps') o.fps = Number(next())
     else if (flag === '--size') o.size = next()
     else if (flag === '--out') o.out = next()
+    else if (flag === '--reduced-motion') o.reducedMotion = true
     else if (flag === '--param') o.params.push(next())
     else bad(`Unknown option: ${argv[i]}`)
   }
@@ -98,15 +102,22 @@ function parseArgs(argv) {
       params.palette = val
       continue
     }
+    const choice = CHOICES.find(c => c.key === key || c.alias === key)
+    if (choice) {
+      const ids = choice.options.map(x => x.id)
+      if (!ids.includes(val)) bad(`--param ${name} must be one of: ${ids.join(', ')}`)
+      params[choice.key] = val
+      continue
+    }
     const knob = ALL_KNOBS.find(k => k.key === key)
-    if (!knob) bad(`Unknown parameter "${name}". Available: ${ALL_KNOBS.map(k => k.key).join(', ')}, palette`)
+    if (!knob) bad(`Unknown parameter "${name}". Available: ${[...CHOICES, ...ALL_KNOBS].map(k => k.key).join(', ')}, palette`)
     if (val.trim() === '' || !Number.isFinite(Number(val))) bad(`--param ${name} needs a number`)
     if (+val < knob.min || +val > knob.max) bad(`--param ${name} must be between ${knob.min} and ${knob.max}`)
     params[key] = Number(val)
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   return {
-    world, params, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
+    world, params, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
     out: path.resolve(o.out || path.join(ROOT, 'shots', `inspect-${stamp}`)),
     captureSteps: Array.from({length: frames}, (_, i) => Math.round((i + 1) * SIM_HZ / o.fps)),
     specs: (o.a ? [o.a, o.b] : [o.audio || 'silence']).map(s => parseAudio(s, o.seconds)),
@@ -185,7 +196,7 @@ async function launch() {
 async function run(browser, origin, opt, index, tileW) {
   const spec = opt.specs[index]
   const consoleErrors = [], webglErrors = [], pageErrors = []
-  const context = await browser.newContext({viewport: {width: opt.width, height: opt.height}, deviceScaleFactor: 1})
+  const context = await browser.newContext({viewport: {width: opt.width, height: opt.height}, deviceScaleFactor: 1, reducedMotion: opt.reducedMotion ? 'reduce' : 'no-preference'})
   try {
     // The app has one cosmetic Math.random(); seed it so runs repeat exactly.
     await context.addInitScript(() => {
@@ -336,21 +347,23 @@ async function drawSheet({L, title, specs, runs}) {
     g.fillStyle = '#000'; g.fillRect(x, y, tileW, tileH + BAR)
     g.drawImage(img, x, y + BAR)
     g.fillStyle = '#23252d'; g.fillRect(x, y, tileW, BAR)
-    // Swatch = the mood hue itself (OKLCH degrees).
-    g.fillStyle = `oklch(0.68 0.19 ${f.mood.hue})`; g.fillRect(x, y, 5, BAR)
+    // Swatch = the mood hue itself (OKLCH degrees), or the current line colour in Club style.
+    const club = f.club
+    g.fillStyle = club ? `rgb(${club.color.map(v => Math.round(v * 255)).join(' ')})` : `oklch(0.68 0.19 ${f.mood.hue})`; g.fillRect(x, y, 5, BAR)
     const tag = per > 1 ? `${'AB'[r]} ` : '', lx = x + 5 + pad, inner = tileW - 5 - 2 * pad
     const y1 = y + BAR * 0.28, y2 = y + BAR * 0.74
     font(fs, 700)
     text(`${tag}t=${f.t.toFixed(2)}s${f.section ? ` ${f.section}` : ''}`, lx, y1, inner * 0.5, per > 1 ? TAGS[r] : '#ffffff')
     font(fs)
     g.textAlign = 'right'
-    text(`${f.mood.key ? `${f.mood.key} ${f.mood.mode}` : 'no key'}  hue ${Math.round(f.mood.hue)}°`, x + tileW - pad, y1, inner * 0.5, '#e6e8ef')
+    text(club ? `${club.section.toUpperCase()}  ${club.pairName}` : `${f.mood.key ? `${f.mood.key} ${f.mood.mode}` : 'no key'}  hue ${Math.round(f.mood.hue)}°`, x + tileW - pad, y1, inner * 0.5, '#e6e8ef')
     text(`luma ${f.meanLuma.toFixed(3)}`, x + tileW - pad, y2, inner * 0.35, '#e6e8ef')
     g.textAlign = 'left'
-    const on = f.audio.beat
+    const on = club ? club.kick : f.audio.beat
     g.beginPath(); g.arc(lx + fs * 0.4, y2, fs * 0.36, 0, 7)
     g.fillStyle = on ? '#ff5fa8' : '#4a4d59'; g.fill()
-    text(`${on ? 'BEAT' : 'beat'}  kick ${f.audio.kick.toFixed(2)}  halo ${f.audio.halo.toFixed(2)}`, lx + fs * 1.2, y2, inner * 0.6, on ? '#ff9cc9' : '#b4b8c5')
+    text(club ? `${on ? 'KICK' : 'kick'}  wash ${club.wash.toFixed(2)}${club.strobe > 0.01 ? `  strobe ${club.strobe.toFixed(2)}` : ''}  ${club.bpm ? `${Math.round(club.bpm)} bpm` : 'no lock'}`
+      : `${on ? 'BEAT' : 'beat'}  kick ${f.audio.kick.toFixed(2)}  halo ${f.audio.halo.toFixed(2)}`, lx + fs * 1.2, y2, inner * 0.6, on ? '#ff9cc9' : '#b4b8c5')
   }
   return cv.toDataURL('image/png')
 }
@@ -411,11 +424,12 @@ async function main() {
     const metrics = {
       meta: {
         tool: 'tools/inspect.mjs', world: opt.world, seconds: opt.seconds, captureFps: opt.fps, simulationHz: SIM_HZ,
-        size: runs[0].info.size, params: opt.params, config: runs[0].info.config, renderer: runs[0].info.renderer,
+        size: runs[0].info.size, params: opt.params, reducedMotion: opt.reducedMotion, config: runs[0].info.config, renderer: runs[0].info.renderer,
         notes: {
           hue: 'All hues are OKLCH degrees. hueHistogram: 12 bins of 30 degrees from 0, chroma-weighted, sums to 1.',
           meanLuma: 'Rec. 709 weights on sRGB values, 0 to 1.',
           fps: 'Offline render throughput on this machine. The only non-deterministic field; not the live frame rate.',
+          club: 'Club style only. club.section is what the page detected; section is what the synth played. washPeak and washMin cover the time since the previous frame.',
           beat: 'True when a beat fired within the last 0.1 s. haloPeak and kickPeak cover the time since the previous frame.',
         },
       },

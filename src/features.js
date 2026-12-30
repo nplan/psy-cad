@@ -518,6 +518,8 @@ export class FeatureEngine {
     const mood = linearMood(moodVec)
     this.out = {
       t, rms, rmsDb, aDb, loudN, levelN, fluxN, flux: fluxV, centroid, centroidN: moodVec.centroidN, flatness,
+      // Energy above 2.5 kHz (hats, noise risers), for the Club section detector.
+      highDb: 10 * Math.log10(this.bandPow[6] + this.bandPow[7] + 1e-14),
       bands: this.bandsN, key, onsetDensity: density, valence: mood.valence, arousal: mood.arousal, moodVec,
       live: aDb > -55 || rms > 0.004,
     }

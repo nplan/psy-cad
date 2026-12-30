@@ -1,5 +1,6 @@
 // node tools/test-features.mjs — checks the music feature, mood and joyful-arc colour maths
-// in src/features.js without a browser.
+// in src/features.js without a browser, then the Club style (tools/test-club.mjs).
+import './test-club.mjs'
 import {
   aWeightDb, kWeightedLoudness, magnitudeSpectrum, FeatureEngine, estimateKey, linearMood,
   moodTargetHue, moodTargetUnit, MoodDirector, moodColors, arcColor, rgbHue, AREnv, Spring,

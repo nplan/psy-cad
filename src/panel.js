@@ -5,7 +5,7 @@
 //  localStorage), and JSON export/import (copy, download, paste, file import).
 // =====================================================================================
 import {
-  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_SECTIONS, KNOB_GROUPS, ALL_KNOBS, DEFAULTS, BUILTIN_PRESETS,
+  CAD_TYPES, PALETTE_LIST, LAYER_KEYS, KNOB_SECTIONS, KNOB_GROUPS, ALL_KNOBS, CHOICES, DEFAULTS, BUILTIN_PRESETS,
   serializeConfig, sanitizeConfig, getAllPresets, getActivePresetName, setActivePresetName,
   saveNamedPreset, renameNamedPreset, deleteNamedPreset, loadUserPresets, saveUserPresets,
   parseImportedJson,
@@ -101,6 +101,9 @@ export function mountPanel({
         <button type="button" class="p-greset" data-reset-group="${g.id}" title="Reset ${g.title}">↺</button>
       </summary>
       <div class="p-knobs">
+        ${CHOICES.filter(c => c.group === g.id).map(c => `
+          <label class="p-field" title="${esc(c.hint)}"><span>${c.label}</span><select id="c_${c.key}">${c.options.map(o => `<option value="${o.id}">${o.name}</option>`).join('')}</select></label>
+        `).join('')}
         ${g.knobs.map(k => `
           <label class="p-knob" title="${k.hint ? esc(k.hint) + ' · ' : ''}Double-click slider to reset to ${fmtVal(k, k.def)}">
             <span>${k.label}</span>
@@ -132,6 +135,7 @@ export function mountPanel({
       if (Math.abs((cur[k.key] ?? 0) - (target[k.key] ?? 0)) > 1e-3) return false
     }
     if (cur.palette !== target.palette) return false
+    for (const c of CHOICES) if (cur[c.key] !== (target[c.key] ?? c.def)) return false
     for (const lk of LAYER_KEYS) if (!!cur.layers[lk] !== !!target.layers[lk]) return false
     return true
   }
@@ -183,6 +187,7 @@ export function mountPanel({
     $('selCadType').value = cfg.cadType
     $('selPalette').value = cfg.palette
     knobContainer.querySelectorAll('details[data-world]').forEach(el => { el.open = el.dataset.world === cfg.cadType })
+    for (const c of CHOICES) $('c_' + c.key).value = cfg[c.key]
     for (const k of ALL_KNOBS) {
       const el = $('r_' + k.key)
       if (el) {
@@ -196,6 +201,14 @@ export function mountPanel({
     }
     renderSamples()
     renderPresetList()
+  }
+
+  for (const c of CHOICES) {
+    $('c_' + c.key).addEventListener('change', e => {
+      cfg[c.key] = e.target.value
+      $('pDirtyBadge').hidden = presetMatchesCurrent(activePreset)
+      onChange()
+    })
   }
 
   // ---- Wire knob sliders ----
@@ -222,6 +235,7 @@ export function mountPanel({
       e.preventDefault(); e.stopPropagation()
       const grp = KNOB_GROUPS.find(g => g.id === btn.dataset.resetGroup)
       if (!grp) return
+      for (const c of CHOICES) if (c.group === grp.id) cfg[c.key] = c.def
       for (const k of grp.knobs) cfg[k.key] = k.def
       sync(); onChange()
       onToast(`Reset ${grp.title}`)
@@ -387,7 +401,7 @@ export function mountPanel({
   const pct = (el, v) => { el.style.width = Math.max(0, Math.min(100, Math.round(v * 100))) + '%' }
   const cssRgb = c => `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`
 
-  function updateMeters(a, label, perf, mood) {
+  function updateMeters(a, label, perf, mood, club) {
     if (!document.body.classList.contains('panel')) return
     if (perf) {
       $('pmFps').textContent = `${Math.round(perf.fps)} FPS · ${Math.round(perf.refreshHz)} Hz`
@@ -400,6 +414,11 @@ export function mountPanel({
     $('pmKey').textContent = k && mood.live > 0.05 ? `${k.name} ${k.mode === 'minor' ? 'minor' : 'major'}` : 'resting'
     $('pmVA').textContent = `V ${mood.valence.toFixed(2)} · A ${mood.arousal.toFixed(2)}`
     $('pmHue').textContent = `${Math.round(((mood.hue % 360) + 360) % 360)}°`
+    if (club) {
+      $('pmBpm').textContent = club.bpm ? `${Math.round(club.bpm)} BPM` : '— BPM'
+      $('pmVA').textContent = club.section.toUpperCase()
+      $('pmHue').textContent = club.pairName
+    }
     pct($('pmLevel'), mood.level)
     pct($('pmLo'), mood.bands[0]); pct($('pmMi'), mood.bands[1]); pct($('pmHi'), mood.bands[2])
     const cols = window.__viz && window.__viz.mood ? (window.__viz.mood() || {}).colors : null

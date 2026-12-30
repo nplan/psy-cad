@@ -86,6 +86,8 @@ export class Scene {
     this.T.fb0 = this.target(w, h); this.T.fb1 = this.target(w, h)
     this.T.scene3d = this.target(w, h)
     const w4 = Math.max(2, w >> 2), h4 = Math.max(2, h >> 2), w8 = Math.max(2, w >> 3), h8 = Math.max(2, h >> 3)
+    const w16 = Math.max(2, w >> 4), h16 = Math.max(2, h >> 4)
+    this.T.b3a = this.target(w16, h16); this.T.b3b = this.target(w16, h16)
     this.T.b1a = this.target(w4, h4); this.T.b1b = this.target(w4, h4); this.T.b2a = this.target(w8, h8); this.T.b2b = this.target(w8, h8)
     this.clearFeedback()
   }
@@ -113,8 +115,16 @@ export class Scene {
     this.pass(this.P.bright, T.b2a, u => { this.bind(u.uSrc, 0, T.b1a.t); gl.uniform2f(u.uTexel, .5 / T.b1a.w, .5 / T.b1a.h); gl.uniform1f(u.uThr, 0) })
     this.pass(this.P.blur, T.b2b, u => { this.bind(u.uSrc, 0, T.b2a.t); gl.uniform2f(u.uDir, 2 / T.b2a.w, 0) })
     this.pass(this.P.blur, T.b2a, u => { this.bind(u.uSrc, 0, T.b2b.t); gl.uniform2f(u.uDir, 0, 2 / T.b2a.h) })
+    // Club haze only: two rounds of a wide blur at 1/16 size.
+    if (post.uHaze > 0.001) {
+      this.pass(this.P.bright, T.b3a, u => { this.bind(u.uSrc, 0, T.b2a.t); gl.uniform2f(u.uTexel, .5 / T.b2a.w, .5 / T.b2a.h); gl.uniform1f(u.uThr, 0) })
+      for (const r of [1, 2.2]) {
+        this.pass(this.P.blur, T.b3b, u => { this.bind(u.uSrc, 0, T.b3a.t); gl.uniform2f(u.uDir, r / T.b3a.w, 0) })
+        this.pass(this.P.blur, T.b3a, u => { this.bind(u.uSrc, 0, T.b3b.t); gl.uniform2f(u.uDir, 0, r / T.b3a.h) })
+      }
+    }
     this.pass(this.P.comp, null, u => {
-      this.bind(u.uFb, 0, dst.t); this.bind(u.uB1, 1, T.b1a.t); this.bind(u.uB2, 2, T.b2a.t)
+      this.bind(u.uFb, 0, dst.t); this.bind(u.uB1, 1, T.b1a.t); this.bind(u.uB2, 2, T.b2a.t); this.bind(u.uB3, 3, T.b3a.t)
       for (const k in post) {
         const loc = u[k], v = post[k]
         if (!loc || v == null) continue

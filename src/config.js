@@ -48,6 +48,14 @@ export const KNOB_SECTIONS = [
   {id: 'general', title: 'General'},
 ]
 
+// Non-numeric settings. Each one belongs to a knob group and shows as a select there.
+export const CHOICES = [
+  {key: 'reactivityStyle', alias: 'musicStyle', group: 'style', label: 'Reactivity', def: 'mood',
+    options: [{id: 'mood', name: 'Mood (soft)'}, {id: 'club', name: 'Club (kick-locked)'}],
+    hint: 'Mood: slow colour and glow. Club: whole-scene washes that flash on every kick'},
+]
+const validChoice = (c, v) => c.options.some(o => o.id === v)
+
 export const KNOB_GROUPS = [
   {
     id: 'vis-pcb',
@@ -110,6 +118,17 @@ export const KNOB_GROUPS = [
     knobs: [
       {key: 'codeSpacing', label: 'Pane spacing',  min: 0.6, max: 2.2, step: 0.05, def: 1.00},
       {key: 'codeSpeed',   label: 'Typing speed',  min: 0.0, max: 3.0, step: 0.05, def: 1.00},
+    ],
+  },
+  {
+    id: 'style',
+    section: 'music',
+    title: 'Style',
+    knobs: [
+      {key: 'clubWash',    label: 'Club wash depth',   min: 0, max: 1, step: 0.05, def: 1.0,
+        hint: 'Club only. How far the light flips on each kick; 0 = steady light'},
+      {key: 'clubStrobe',  label: 'Drop strobe',       min: 0, max: 1, step: 0.05, def: 0.2, fmt: v => v < 0.01 ? 'Off' : v.toFixed(2),
+        hint: 'Club only, on detected drops only. Flashes faster than 3 per second; set to Off if you are photosensitive'},
     ],
   },
   {
@@ -185,7 +204,8 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 // v8 (Round 2): the Mechanical world is the FENRIR rocket interior fly-through; the
 //               mech knobs now mean module spacing, corridor width, parting and roll.
 // v9 (Round 3): Drawing and Code worlds with their own knobs. Nothing to migrate.
-export const CONFIG_VERSION = 9
+// v10 (Round 5): reactivity style (Mood / Club) and the Club knobs. Nothing to migrate.
+export const CONFIG_VERSION = 10
 
 /** Retired mechanical sample ids (and URL shorthands) that now open the FENRIR world. */
 export const MECH_SAMPLE = 'mech-fenrir'
@@ -216,6 +236,7 @@ function buildDefaults() {
     sampleId: 'wren-v',
     layers: {top: true, bottom: true, inner: true, silk: true, drill: true, outline: true, pours: true, pads: true},
   }
+  for (const c of CHOICES) d[c.key] = c.def
   for (const k of ALL_KNOBS) d[k.key] = k.def
   return d
 }
@@ -332,6 +353,7 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
   if (typeof raw.palette === 'string' && PALETTES[raw.palette]) cfg.palette = raw.palette
   if (typeof raw.cadType === 'string' && CAD_TYPES.some(c => c.id === raw.cadType)) cfg.cadType = raw.cadType
   if (typeof raw.sampleId === 'string' && raw.sampleId.trim()) cfg.sampleId = raw.sampleId.trim()
+  for (const c of CHOICES) if (validChoice(c, raw[c.key])) cfg[c.key] = raw[c.key]
   if (raw.layers && typeof raw.layers === 'object') {
     for (const k of LAYER_KEYS) if (k in raw.layers) cfg.layers[k] = !!raw.layers[k]
   }
@@ -355,6 +377,7 @@ export function serializeConfig(cfg) {
     layers: {},
   }
   for (const k of LAYER_KEYS) out.layers[k] = !!cfg.layers[k]
+  for (const c of CHOICES) out[c.key] = cfg[c.key]
   for (const knob of ALL_KNOBS) out[knob.key] = +Number(cfg[knob.key]).toFixed(4)
   return out
 }
@@ -396,6 +419,10 @@ export function loadConfig() {
       const v = num(Q.get(knob.key))
       if (v !== undefined) cfg[knob.key] = clamp(v, knob.min, knob.max)
     }
+  }
+  for (const c of CHOICES) {
+    const v = Q.get(c.key) ?? Q.get(c.alias)
+    if (validChoice(c, v)) cfg[c.key] = v
   }
   const aliases = {speed: 'flySpeed', fog: 'flyFog', glow: 'musicGlow'}
   for (const [alias, key] of Object.entries(aliases)) {

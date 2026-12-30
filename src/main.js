@@ -4,7 +4,8 @@
 //  colour and brightness only: the mood engine (features.js) picks colours on the
 //  joyful indigo-to-pink arc (258°–342° OKLCH), a continuous loudness envelope sets
 //  brightness, three band groups weight the line roles, and beat-locked pulses stay
-//  under the pulse cap with one soft, rate-limited beat halo. Rendering is
+//  under the pulse cap with one soft, rate-limited beat halo. The optional Club style
+//  (club.js) replaces colour and light with kick-locked washes. Rendering is
 //  camera-relative (eye at z = 0).
 // =====================================================================================
 import {AudioEngine} from './audio.js'
@@ -19,6 +20,7 @@ import {loadConfig, saveConfig, PALETTES, serializeConfig, hex3, canonicalSample
 import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
+import {ClubDirector} from './club.js'
 import {createInspector} from './inspect.js'
 
 const Q = new URLSearchParams(location.search)
@@ -180,7 +182,7 @@ const S = {
   smoothDrive: 0, smoothBass: 0, smoothEnergy: 0,
   // Mood engine output (hue on the joyful arc, chroma, valence/arousal, loudness level,
   // 3 band groups) and the six role colours derived from it.
-  mood: null, moodCols: null, bands: [1, 1, 1],
+  mood: null, moodCols: null, colors: null, club: null, bands: [1, 1, 1],
   flyZ: 0.4, flyVel: 0, swayPhase: 0, rollPhase: 0, beatTotal: 0,
   hue: 0, glitch: 0, manualGlitch: 0,
   boardFade: 0, boardFadeTarget: 1,
@@ -193,6 +195,9 @@ const TAU = Math.PI * 2
 const wrap = (x, p) => x - Math.floor(x / p) * p
 // Flight speed per world at the same knob value; the reading worlds pass more slowly.
 const WORLD_SPEED = {pcb3d: 1.02, mech: 0.9, tables: 1.12, drawing: 0.76, code: 0.76}
+// Club style per world: light left at full wash, and haze. Dense or text-heavy worlds
+// need less of both, or the bright state buries their lines.
+const CLUB_LIGHT = {pcb3d: [1, 7], mech: [0.36, 1.6], tables: [0.5, 1.6], drawing: [0.7, 3], code: [0.6, 2.4]}
 const HALO_MIN_GAP = 0.45
 const HALO_ATTACK = 0.012
 const HALO_RELEASE = 0.22
@@ -245,6 +250,15 @@ function update(dt, audioDt = dt) {
     })
   }
 
+  // Club style: kicks, sections and palette pairs. Colour and light only.
+  if (cfg.reactivityStyle === 'club') {
+    if (!S.club) clubDirector.reset()
+    S.club = clubDirector.step(audioDt, {
+      feat: raw.feat, kickAges: raw.kickAges, live: gain01 > 0 ? raw.drive : 0,
+      wash: cfg.clubWash, strobe: cfg.clubStrobe, reduced: reducedMotion, theme: pal.mood ? null : themeRoles(),
+    })
+  } else S.club = null
+
   const bpmHz = raw.bpm > 55 ? (raw.bpm / 60) : (cfg.tempoPrior / 60)
   S.beatTotal += dt * bpmHz
 
@@ -282,6 +296,8 @@ function update(dt, audioDt = dt) {
 }
 
 const moodDirector = new MoodDirector()
+const clubDirector = new ClubDirector()
+const themeRoles = () => [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]
 let accentTick = 0
 
 function render(a) {
@@ -291,11 +307,19 @@ function render(a) {
   // Exactly 1.0 in silence; quiet passages dip slightly, loud ones lift.
   const bright = clamp(cfg.musicBright ?? 0.7, 0, 1.5)
   const loudPush = bright * 0.4 * (mood.level - 0.4 * mood.live) * Math.min(1, clamp(cfg.audioGain, 0, 1.5))
-  const intensity = 0.92 * (1 + loudPush)
+  const club = S.club
+  const [clubLight, clubHaze] = CLUB_LIGHT[board.type] || CLUB_LIGHT.pcb3d
+  const intensity = 0.92 * (club ? club.gain * lerp(1, clubLight, club.wash) : 1 + loudPush)
   const moodAmt = clamp(cfg.moodAmount ?? 1, 0, 1)
 
   let colors, trailTint, fringeA, fringeB
-  if (pal.mood) {
+  if (club) {
+    colors = club.colors
+    trailTint = colors[0]
+    fringeA = colors[2]
+    fringeB = colors[1]
+    if ((++accentTick % 20) === 0) setAccent(cssRgb(clubDirector.bright[1]), cssRgb(clubDirector.bright[2]))
+  } else if (pal.mood) {
     // Everything follows the mood position on the chosen range (1 = joyful arc).
     S.moodCols = moodColors(mood.hue, mood.chroma, mood.arousal, S.moodCols, mood.range)
     colors = S.moodCols
@@ -304,13 +328,16 @@ function render(a) {
     fringeB = arcColor(mood.hue, 0.3, mood.chroma, 0.74, mood.range)
     if ((++accentTick % 20) === 0) setAccent(cssRgb(colors[1]), cssRgb(colors[3]))
   } else {
-    colors = [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]
+    colors = themeRoles()
     trailTint = pal.botB
     fringeA = pal.topA
     fringeB = pal.botB
   }
 
+  S.colors = colors
+
   const post = {
+    uHaze: club ? club.haze * clubHaze : 0,
     uChroma: cfg.chroma * 0.45,
     uFringeA: fringeA,
     uFringeB: fringeB,
@@ -318,7 +345,7 @@ function render(a) {
     uSaturation: cfg.saturation,
     uTime: wrap(S.t, 1000),
     uGlitch: S.glitch,
-    uHalo: Math.min(1.0, halo),
+    uHalo: club ? club.wash : Math.min(1.0, halo),
     uBloom: cfg.bloom,
     uBloomThr: cfg.bloomThreshold,
     uGrain: cfg.grain,
@@ -360,12 +387,12 @@ function render(a) {
     // Colour patterns that follow world z add this back; small float error there is invisible.
     zOrigin: -S.flyZ,
     hue: wrap(cfg.hueShift + S.hue, TAU),
-    beatPhase: raw.beatPhase,
+    beatPhase: club ? club.kickAge / clubDirector.period : raw.beatPhase,
     // Wrapped on an even period so the 2-beat travelling wave and hashes stay continuous
     beatTotal: wrap(S.beatTotal, 1024),
-    beatN: wrap(raw.beatCount || 0, 1024),
+    beatN: wrap(club ? club.kickN : raw.beatCount || 0, 1024),
     drive: S.smoothDrive,
-    kick: Math.min(1.0, halo),
+    kick: club ? club.wash : Math.min(1.0, halo),
     beatWave: cfg.musicGlow ?? 0,
     pulseCap: cfg.pulseCap ?? 0.62,
     colors,
@@ -474,7 +501,7 @@ function frame(now) {
   if (!renderHeld) {
     const a = update(dt, Math.min(0.5, rawDt))
     render(a)
-    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood)
+    if ((++meterTick % 4) === 0 && panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood, S.club)
     // Ignore long stalls (tab switches) so they do not count as slow frames.
     if (rawDt < 0.25) {
       noteFrameTime(rawDt * 1000)
@@ -586,15 +613,17 @@ window.__viz = {
     const a = update(dt, dt)
     audioOverride = null
     render(a)
-    if (panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood)
+    if (panel) panel.updateMeters(a.raw, audio.label, perfInfo(), a.mood, S.club)
   },
   perf: () => perfInfo(),
   /** Mood engine snapshot: arc hue, chroma, valence/arousal, level, bands, key, colours. */
   mood: () => S.mood && {
     ...S.mood, bands: [...S.mood.bands], key: S.mood.key && {...S.mood.key},
     lineBands: [...S.bands], palette: cfg.palette,
-    colors: (pal.mood && S.moodCols ? S.moodCols : [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]).map(c => [...c]),
+    colors: (S.colors || themeRoles()).map(c => [...c]),
   },
+  /** Club style snapshot (null in Mood style): section, pair, wash, strobe, gain, haze. */
+  club: () => S.club && {...S.club, colors: S.club.colors.map(c => [...c])},
   holdRender(on) { renderHeld = !!on },
   grab(quality = 0.92) { return canvas.toDataURL('image/jpeg', quality) },
   setPalette(id) { applyPalette(id); saveConfig(cfg); panel && panel.sync() },
@@ -634,8 +663,9 @@ window.__viz = {
 if (CAPTURE) {
   window.__viz.inspect = createInspector({
     audio, state: S,
-    stepFrame(dt) { const a = update(dt, dt); render(a); return a },
+    stepFrame(dt) { const a = update(dt, dt); render(a); return {...a, club: S.club} },
   })
+  window.__psyCadInspect = window.__viz.inspect
 }
 
 ;(async function boot() {

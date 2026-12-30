@@ -25,7 +25,7 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
 5. **Code** — a gallery of editor panes that type and scroll by themselves: Psy-CAD's own JS and GLSL, plus C firmware for a rocket flight computer, a git diff, and build and test output written for this world (`src/worlds/code-content.js`).
    - Knobs: pane spacing, typing speed. `?world=code` (or `editor`, `ide`).
 
-Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do, and pulses stay beat-locked under the pulse cap.
+Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do. In the default Mood style, pulses stay beat-locked under the pulse cap.
 
 ## Music and mood
 
@@ -37,7 +37,20 @@ The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser
 
 The *Mood* theme (the default) uses the engine. The other themes are fixed palettes, and their trails and fringe use the palette's own colours.
 
-To test the feature maths without a browser, run `node tools/test-features.mjs`. It uses an original synth loop from `tools/test-synth.mjs`.
+To test the feature maths without a browser, run `node tools/test-features.mjs` (a few minutes), or `node tools/test-club.mjs` for the Club style alone (a few seconds). It uses an original synth loop from `tools/test-synth.mjs`.
+
+### Club style
+
+*Style → Reactivity* in the dev panel (or `?reactivityStyle=club`, short form `?musicStyle=club`) replaces the soft Mood response with a small virtual lighting desk, `src/club.js`:
+
+- The whole scene flips between a dark and a bright state on every kick, with a wide haze around the lit lines. The first pair is navy and cyan.
+- It detects intro, groove, breakdown, build, blackout and drop from the music and lights each one differently. The palette pair changes on every drop and every 16 bars.
+- *Club wash depth* sets how far the light flips. *Drop strobe* (default 0.20, 0 = Off) only fires on drops.
+- With `prefers-reduced-motion` there is no strobe, and the washes become slow and shallow.
+
+With a fixed theme, the theme's own colours are the bright state. The background research and the mapping are in [docs/music-reactivity.md](docs/music-reactivity.md).
+
+> **Photosensitivity:** Club flashes the whole scene up to 3 times per second, and the drop strobe is faster. Mood is the default for that reason.
 
 ## Controls
 
@@ -52,13 +65,14 @@ The top of the panel shows the source, BPM, frame rate, and a live mood readout:
 
 - **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
+  - *Style*: Mood or Club, Club wash depth, drop strobe.
   - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
   - *Mood*: mood colours (how far music moves the palette), mood range (84° = the indigo-to-pink arc, up to the full 360° wheel), mood speed, idle drift, colour phase.
 - **General**
   - *Flight*: speed, field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
 
-Saved settings and presets are migrated when they load (config v9):
+Saved settings and presets are migrated when they load (config v10):
 
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
 - A changed *Intensity* is folded into exposure.
@@ -80,8 +94,11 @@ node src/build.mjs   # the tool runs the built page, so build first
 # One world, one sound
 node tools/inspect.mjs --world drawing --audio synthetic:bpm=120,key=D,mode=major,energy=0.7
 
-# Groove, breakdown, build and drop, scaled to the length of the run
+# Groove, breakdown, build, blackout and drop, scaled to the length of the run
 node tools/inspect.mjs --audio synthetic:bpm=128,key=A,mode=minor,energy=0.9,structure=club --seconds 24 --fps 1
+
+# The same arrangement in the Club style; 16 s at 128 BPM shows every section
+node tools/inspect.mjs --param reactivityStyle=club --audio synthetic:bpm=128,key=A,mode=minor,energy=0.85,structure=club --seconds 16 --fps 1
 
 # Two sounds on the same flight, side by side
 node tools/inspect.mjs --compare synthetic:bpm=92,key=A,mode=minor,energy=0.2 synthetic:bpm=128,key=C,mode=major,energy=0.9
@@ -90,10 +107,10 @@ node tools/inspect.mjs --compare synthetic:bpm=92,key=A,mode=minor,energy=0.2 sy
 node tools/inspect.mjs --world code --audio ~/Music/track.mp3 --param moodRange=2 --param flyVias=0.4
 ```
 
-Other options: `--seconds` (6), `--fps` (2), `--size` (1280x720), `--out` (`shots/inspect-<timestamp>`). `--param` takes any knob key from `src/config.js`, and `viaGlow` also works for `flyVias`. `--help` lists everything.
+Other options: `--seconds` (6), `--fps` (2), `--size` (1280x720), `--out` (`shots/inspect-<timestamp>`). `--param` takes any knob key from `src/config.js`, and `viaGlow` also works for `flyVias`. `--reduced-motion` emulates `prefers-reduced-motion: reduce`. `--help` lists everything.
 
-- **Contact sheet** (`contact-sheet.png`, or `compare.png`): each tile shows the time, detected key, mood hue, beat, kick, halo and mean luma.
-- **`metrics.json`**: the same values per frame, plus a hue histogram, valence, arousal, loudness, camera position and any errors. All hues are OKLCH degrees. `fps` is offline render throughput, not the live frame rate, and is the only field that varies between runs.
+- **Contact sheet** (`contact-sheet.png`, or `compare.png`): each tile shows the time, detected key, mood hue, beat, kick, halo and mean luma. In Club style it shows the detected section, palette pair, wash, strobe and kick tempo instead. The section next to the time is what the synth is really playing, so the two can be compared.
+- **`metrics.json`**: the same values per frame, plus a hue histogram, valence, arousal, loudness, camera position and any errors. Club runs add `club` (section, pair, wash, strobe, gain, haze, bpm); the page exposes the same data as `window.__psyCadInspect.read()`. All hues are OKLCH degrees. `fps` is offline render throughput, not the live frame rate, and is the only field that varies between runs.
 - **Compare mode** also writes per-frame deltas and `flightMusicIndependent`, which is true only if position, look direction, bank and field of view match exactly at every 60 Hz step.
 - **Exit code**: 1 for WebGL errors, uncaught page errors or a camera that reacts to music; 2 for bad options.
 

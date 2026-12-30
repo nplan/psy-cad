@@ -17,6 +17,7 @@
 //  colour, glow and line brightness. Nothing here can reach the camera.
 // =====================================================================================
 import {FeatureEngine} from './features.js'
+import {KickTracker} from './club.js'
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
 const lerp = (a, b, k) => a + (b - a) * k
@@ -37,6 +38,8 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
     this.aL = 1 - Math.exp(-2 * Math.PI * 140 / sr)
     this.aH = 1 - Math.exp(-2 * Math.PI * 3200 / sr)
     this.lp = 0; this.hp = 0
+    this.aS = 1 - Math.exp(-2 * Math.PI * 150 / sr)
+    this.s1 = 0; this.s2 = 0; this.eS = 0
     this.eL = 0; this.eM = 0; this.eH = 0; this.eR = 0
     this.n = 0; this.pL = -12; this.pM = -12; this.pH = -12
     this.ring = new Float32Array(this.fftN)
@@ -111,6 +114,10 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
       this.eM += mid * mid
       this.eH += high * high
       this.eR += x * x
+      // Two-pole low band for the Club style's kick tracker.
+      this.s1 += this.aS * (x - this.s1)
+      this.s2 += this.aS * (this.s1 - this.s2)
+      this.eS += this.s2 * this.s2
       this.ring[this.ri] = x
       this.ri = (this.ri + 1) % this.fftN
       if (this.filled < this.fftN) this.filled++
@@ -133,10 +140,10 @@ class PcbvizAnalyse extends AudioWorkletProcessor {
           t: tEnd - (this.hop * 0.5) / sampleRate,
           bass: this.eL * inv, mid: this.eM * inv, high: this.eH * inv,
           rms: Math.sqrt(Math.max(0, this.eR * inv)),
-          flux: bandFlux, fftFlux,
+          flux: bandFlux, fftFlux, sub: this.eS * inv,
         })
         this.n = 0
-        this.eL = this.eM = this.eH = this.eR = 0
+        this.eL = this.eM = this.eH = this.eR = this.eS = 0
       }
     }
     return true
@@ -194,11 +201,12 @@ export class AudioEngine {
     this.lastHeard = 0
     this.prevPhase = 0
     this.beatCount = 0
+    this.kicks = new KickTracker()
     this.glitch = 0
     this.out = {
       bass: 0, mid: 0, high: 0, energy: 0, kick: 0, onset: 0, beat: false,
       beatPhase: 0, beatCount: 0, bpm: 0, conf: 0, live: 0, drive: 0, glitch: 0, visualDelay: 0,
-      feat: null,
+      feat: null, kickAges: [],
     }
     this.onChange = () => {}
   }
@@ -280,6 +288,7 @@ export class AudioEngine {
     this.levelHold = 0
     this.lastPacketT = -1
     this.beatCount = 0
+    this.kicks.reset()
     // Fresh feature history per source, so a new song does not inherit the old key.
     if (this.ctx && this.an) this.feat = new FeatureEngine(this.ctx.sampleRate, this.an.fftSize)
     this.out.feat = null
@@ -391,6 +400,7 @@ export class AudioEngine {
     if (!p || !isFinite(p.t)) return
     const dt = this.lastPacketT < 0 ? HOP / (this.ctx ? this.ctx.sampleRate : 48000) : Math.max(1e-4, Math.min(.05, p.t - this.lastPacketT))
     this.lastPacketT = p.t
+    this.kicks.push(p.t, p.sub ?? p.bass, p.rms)
     const envOf = (key, value) => {
       this.peak[key] = Math.max(value, this.peak[key] * Math.exp(-dt / 3.2), 1e-6)
       const raw = clamp(value / this.peak[key], 0, 1)
@@ -614,6 +624,7 @@ export class AudioEngine {
     this.t += dt
     dt = Math.max(0, Math.min(0.1, dt))
     const o = this.out
+    o.kickAges = []
     let bass = 0, mid = 0, high = 0, kick = 0, beat = false, phase = 0, onsetV = 0
     const silent = this.kind === 'ambient' || !this.ctx || this.lastPacketT < 0
       || (this.ctx.currentTime - this.lastPacketT > 0.3)
@@ -623,6 +634,7 @@ export class AudioEngine {
       const heard = this.ctx.currentTime - delay + lead
       const s = this.sample(heard)
       bass = s.bass; mid = s.mid; high = s.high
+      o.kickAges = this.kicks.take(heard).map(t => heard - t)
       const tempoOk = this.bpm > 0 && this.conf > 0.2 && this.levelHold > 0.06 && this.onsets.length >= 4
       if (tempoOk) {
         phase = this.phaseAt(heard)

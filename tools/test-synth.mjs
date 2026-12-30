@@ -117,39 +117,57 @@ export function styleEvents({tonic = 0, mode = 'major', bpm = 120, energy = 0.5,
 }
 
 /**
- * Club arrangement squeezed into `seconds`: groove → breakdown → build → drop, with the
- * boundaries snapped to beats. Returns {events, sections: [{name, t0, t1}]}.
+ * House arrangement squeezed into `seconds`: groove → breakdown → build → blackout → drop.
+ * Every change lands on a bar line, except the blackout: a one-beat gap that ends the
+ * build. 16 s at 128 BPM gives 2 + 2 + 2 bars, then the drop at 11.25 s.
+ * Returns {events, sections: [{name, t0, t1}]}.
  */
 export function clubEvents({tonic = 9, mode = 'minor', bpm = 128, energy = 0.75, seconds = 16}) {
-  const beat = 60 / bpm, events = [], sections = []
-  const names = ['groove', 'breakdown', 'build', 'drop'], ends = [0.28, 0.5, 0.72, 1]
-  let t0 = 0
-  names.forEach((name, i) => {
-    const t1 = i === 3 ? seconds : Math.round(ends[i] * seconds / beat) * beat
-    if (t1 - t0 < beat / 2) return
-    const len = t1 - t0
-    const style = {groove: 0.75 * energy, breakdown: 0.12, build: 0.3 * energy, drop: 0.6 + 0.4 * energy}[name]
-    for (const e of styleEvents({tonic, mode, bpm, energy: style, seconds: len})) {
-      if (e.kind !== 'tone' && (name === 'breakdown' || name === 'build')) continue
-      const swell = name === 'build' ? 0.6 + 0.9 * e.t / len : 1
-      events.push({...e, t: t0 + e.t, dur: Math.min(e.dur, len - e.t), gain: e.gain * swell})
+  const beat = 60 / bpm, bar = beat * 4, bars = seconds / bar, events = [], sections = []
+  const at = f => Math.min(seconds, Math.max(1, Math.round(f * bars)) * bar)
+  const b1 = at(0.235), b2 = Math.max(b1, at(0.47)), b3 = Math.max(b2, at(0.705))
+  const cut = b3 - b2 > 2 * beat ? b3 - beat : b3
+  const g = 0.5 + 0.5 * energy, root = 48 + tonic
+  const add = (t, dur, kind, gain, extra = {}, end = seconds) => {
+    if (t < end - 1e-6) events.push({t, dur: Math.min(dur, end - t), kind, gain, ...extra})
+  }
+  // Four on the floor, claps on 2 and 4, off-beat hats and bass, chord stabs.
+  const house = (t0, t1, lvl, full) => {
+    for (let n = 0; t0 + n * beat < t1 - 1e-6; n++) {
+      const t = t0 + n * beat, chord = PROG[mode][Math.floor(n / 4) % 4]
+      add(t, 0.2, 'kick', 0.85 * lvl, {}, t1)
+      if (n % 2 === 1) add(t, 0.12, 'hat', 0.16 * lvl, {}, t1)
+      add(t + beat / 2, 0.09, 'hat', 0.12 * lvl, {}, t1)
+      if (full) for (const q of [0.25, 0.75]) add(t + q * beat, 0.03, 'hat', 0.05 * lvl, {}, t1)
+      add(t + beat / 2, beat * 0.42, 'tone', (full ? 0.2 : 0.13) * lvl, {midi: root - 12 + chord[0], harmonics: full ? 6 : 3}, t1)
+      for (const q of full ? [0, 0.75] : [0.5]) for (const k of chord) add(t + q * beat, beat * 0.3, 'tone', 0.07 * lvl, {midi: root + 12 + k, harmonics: 5}, t1)
     }
-    if (name === 'build') {
-      events.push({t: t0, dur: len, kind: 'riser', gain: 0.35 * (0.4 + 0.6 * energy)})
-      // Snare-style roll: quarters, then eighths, then sixteenths.
-      for (let t = 0; t < len - 1e-6;) {
-        const u = t / len
-        events.push({t: t0 + t, dur: 0.09, kind: 'hat', gain: 0.1 + 0.22 * u})
-        t += beat * (u < 0.4 ? 1 : u < 0.75 ? 0.5 : 0.25)
-      }
+  }
+  const pads = (t0, t1, gain) => {
+    for (let n = 0; t0 + n * bar < t1 - 1e-6; n++) {
+      const chord = PROG[mode][n % 4], t = t0 + n * bar
+      for (const k of chord) add(t, bar * 0.98, 'tone', gain(t), {midi: root + k, harmonics: 3}, t1)
+      for (let q = 0; q < 4; q++) add(t + q * beat, beat * 0.9, 'tone', gain(t), {midi: root + 12 + chord[MELODY[q]], harmonics: 3}, t1)
     }
-    if (name === 'drop') {
-      const root = 36 + tonic
-      for (let t = beat / 2; t < len; t += beat) events.push({t: t0 + t, dur: Math.min(beat * 0.45, len - t), kind: 'tone', midi: root, gain: 0.2, harmonics: 5})
+  }
+  house(0, b1, 0.8 * g, false)
+  pads(b1, b2, () => 0.055)
+  if (cut > b2) {
+    const len = cut - b2
+    pads(b2, cut, t => 0.05 + 0.03 * (t - b2) / len)
+    add(b2, len, 'riser', 0.55 * g, {}, cut)
+    // Snare roll: quarters, then eighths, then sixteenths.
+    for (let t = 0; t < len - 1e-6;) {
+      const u = t / len
+      add(b2 + t, 0.09, 'hat', (0.13 + 0.25 * u) * g, {}, cut)
+      t += beat * (u < 0.4 ? 1 : u < 0.75 ? 0.5 : 0.25)
     }
-    sections.push({name, t0, t1})
-    t0 = t1
-  })
+  }
+  add(b3, 1.2, 'hat', 0.3 * g)   // crash on beat 1
+  house(b3, seconds, g, true)
+  for (const [name, t0, t1] of [['groove', 0, b1], ['breakdown', b1, b2], ['build', b2, cut], ['blackout', cut, b3], ['drop', b3, seconds]]) {
+    if (t1 - t0 > beat / 2) sections.push({name, t0, t1})
+  }
   return {events, sections}
 }
 
