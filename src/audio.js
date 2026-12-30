@@ -1,5 +1,5 @@
 // =====================================================================================
-//  AUDIO — file / mic / tab / system / input device, low-latency analysis, tempo-locked beat clock.
+//  AUDIO — file / mic / tab / system, low-latency analysis, tempo-locked beat clock.
 //
 //  Analysis runs on the audio thread (AudioWorklet, 128-sample hop) and is stamped
 //  with the AudioContext clock, so it is not tied to requestAnimationFrame.
@@ -162,7 +162,7 @@ const RAW_AUDIO = {echoCancellation: false, noiseSuppression: false, autoGainCon
 
 async function captureDisplay(kind) {
   const md = navigator.mediaDevices
-  if (!md || !md.getDisplayMedia) throw new Error('Tab and system audio capture are not supported in this browser — use Mic or an input device')
+  if (!md || !md.getDisplayMedia) throw new Error('Tab and system audio capture are not supported in this browser — use Mic / input')
   const opts = {video: true, audio: RAW_AUDIO, systemAudio: 'include'}
   if (kind === 'system') {
     Object.assign(opts, {video: {displaySurface: 'monitor'}, windowAudio: 'system', selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude'})
@@ -178,22 +178,12 @@ async function captureDisplay(kind) {
   return s
 }
 
-/**
- * Audio inputs as [{id, label}]. Browsers hide the names until audio input is allowed;
- * with ask, request that once and list again.
- */
-export async function listInputs({ask = false} = {}) {
-  const md = navigator.mediaDevices
-  if (!md || !md.enumerateDevices) return []
-  const inputs = async () => (await md.enumerateDevices()).filter(d => d.kind === 'audioinput')
-  let list = await inputs()
-  if (ask && !list.some(d => d.label)) {
-    const s = await md.getUserMedia({audio: RAW_AUDIO})
-    try { list = await inputs() } finally { s.getTracks().forEach(t => t.stop()) }
-  }
+/** Ids of the connected audio inputs. Browsers hide them until audio input is allowed. */
+export async function inputIds() {
+  const list = await navigator.mediaDevices.enumerateDevices()
   // Chrome's 'default' and 'communications' entries only repeat a real device.
-  return list.filter(d => d.label && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
-    .map(d => ({id: d.deviceId, label: d.label}))
+  return list.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+    .map(d => d.deviceId)
 }
 
 /** A capture error in plain words. */
@@ -203,7 +193,7 @@ export function sourceError(e, kind) {
     if (/system/i.test(e.message)) return `macOS is blocking the browser. Allow it in System Settings → Privacy & Security → ${display ? 'Screen & System Audio Recording' : 'Microphone'}`
     return display ? 'Nothing was shared' : 'Audio input is not allowed. Allow the microphone for this page, then try again'
   }
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'That audio input is not connected'
+  if (name === 'NotFoundError') return 'No audio input found'
   return e && e.message || String(e)
 }
 
@@ -393,7 +383,8 @@ export class AudioEngine {
   }
 
   /**
-   * Live capture: 'mic' | 'tab' | 'system' | 'device' (with a device id).
+   * Live capture: 'mic' (any audio input) | 'tab' | 'system'.
+   * device is the preferred input id; the browser falls back to its default without it.
    * current() turns false when a newer request replaced this one while a permission prompt
    * was open; the late stream is then closed again. Returns the kind that really started
    * (the browser's picker can return a tab for 'system'), or null if replaced.
@@ -402,7 +393,7 @@ export class AudioEngine {
     await this.ensure()
     const s = kind === 'tab' || kind === 'system' ? await captureDisplay(kind)
       : await navigator.mediaDevices.getUserMedia({
-        audio: kind === 'device' ? {...RAW_AUDIO, deviceId: {exact: device}, channelCount: {ideal: 2}} : RAW_AUDIO,
+        audio: {...RAW_AUDIO, channelCount: {ideal: 2}, ...(device && {deviceId: {ideal: device}})},
       })
     const close = () => s.getTracks().forEach(t => t.stop())
     if (!current()) { close(); return null }
@@ -419,9 +410,15 @@ export class AudioEngine {
     this.connectSource(this.ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())))
     // "Stop sharing", or an unplugged device.
     for (const t of s.getTracks()) t.onended = () => { if (this.stream === s) this.useAmbient() }
-    this.set(kind, kind === 'device' ? (track.label || 'INPUT DEVICE').slice(0, 42).toUpperCase()
-      : {mic: 'MIC / LINE-IN', tab: 'TAB AUDIO', system: 'SYSTEM AUDIO'}[kind])
+    this.set(kind, kind === 'mic' ? this.input().label.slice(0, 42).toUpperCase()
+      : {tab: 'TAB AUDIO', system: 'SYSTEM AUDIO'}[kind])
     return kind
+  }
+
+  /** The device behind the live mic / input stream. */
+  input() {
+    const track = this.stream.getAudioTracks()[0]
+    return {id: track.getSettings().deviceId || '', label: track.label.replace(/^Default - /, '') || 'Mic / input'}
   }
 
   togglePlay() { if (this.el) this.el.paused ? this.el.play() : this.el.pause() }

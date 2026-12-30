@@ -56,15 +56,15 @@ export const CHOICES = [
 ]
 
 // Where the music comes from: one list for the dock menu, the panel picker and ?audio=.
-// The last choice and input device are saved on this machine only, never in presets or
+// The last choice and input device id are saved on this machine only, never in presets or
 // exported JSON, because a device id means nothing anywhere else.
 export const AUDIO_SOURCES = [
-  {id: 'mic', name: 'Mic', hint: 'The room, through your default microphone'},
+  {id: 'mic', name: 'Mic / input', hint: 'Microphone or line-in. Chrome asks which device'},
   {id: 'tab', name: 'Tab audio', hint: 'One tab. Chrome adds its sharing banner'},
   {id: 'system', name: 'System audio', hint: 'Choose Entire Screen + turn on Also share system audio. No banner'},
-  {id: 'device', name: 'Input device', hint: 'Loopback, e.g. BlackHole. No sharing at all'},
 ]
-const validSource = v => AUDIO_SOURCES.some(s => s.id === v)
+/** A known source id or ''. 'device' was a separate source before it merged into 'mic'. */
+const sourceId = v => v === 'device' ? 'mic' : AUDIO_SOURCES.some(s => s.id === v) ? v : ''
 
 const validChoice = (c, v) => c.options.some(o => o.id === v)
 
@@ -367,7 +367,7 @@ export function sanitizeConfig(raw, base = DEFAULTS) {
   if (typeof raw.palette === 'string' && PALETTES[raw.palette]) cfg.palette = raw.palette
   if (typeof raw.cadType === 'string' && CAD_TYPES.some(c => c.id === raw.cadType)) cfg.cadType = raw.cadType
   if (typeof raw.sampleId === 'string' && raw.sampleId.trim()) cfg.sampleId = raw.sampleId.trim()
-  if (validSource(raw.audioSource)) cfg.audioSource = raw.audioSource
+  cfg.audioSource = sourceId(raw.audioSource) || cfg.audioSource
   if (typeof raw.audioDevice === 'string') cfg.audioDevice = raw.audioDevice.slice(0, 256)
   for (const c of CHOICES) if (validChoice(c, raw[c.key])) cfg[c.key] = raw[c.key]
   if (raw.layers && typeof raw.layers === 'object') {
@@ -428,7 +428,7 @@ export function loadConfig() {
   }
   if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
   if (Q.has('sample')) cfg.sampleId = canonicalSampleId(Q.get('sample'))
-  if (validSource(Q.get('audio'))) cfg.audioSource = Q.get('audio')
+  cfg.audioSource = sourceId(Q.get('audio')) || cfg.audioSource
   if (Q.has('layers')) {
     const on = Q.get('layers').split(',')
     for (const k of LAYER_KEYS) cfg.layers[k] = on.includes(k)

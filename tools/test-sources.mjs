@@ -14,6 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SHOTS = path.join(ROOT, 'shots', 'sources')
 const {chromium} = createRequire(path.join(ROOT, 'tools', 'package.json'))('playwright-core')
 const ORIGIN = 'http://localhost:4599'   // never opened: every request is answered below
+const LS_CFG = 'psycad.v3.cfg'           // as in src/config.js
 
 function fakes() {
   const t = window.__t = {calls: [], streams: [], mode: 'monitor', hold: null, labels: false,
@@ -53,8 +54,11 @@ function fakes() {
   md.getUserMedia = async o => {
     t.calls.push(['user', o])
     t.labels = true
-    const id = o.audio.deviceId && o.audio.deviceId.exact
-    return make(id ? t.devices.find(d => d.id === id).label : 'Default')
+    // pick: what the user chooses in Chrome's prompt. Otherwise the ideal device, else the default.
+    const id = t.pick || o.audio.deviceId && o.audio.deviceId.ideal
+    const d = t.devices.find(d => d.id === id) || t.devices[0], s = await make(d.label)
+    s.getAudioTracks()[0].getSettings = () => ({deviceId: d.id})
+    return s
   }
   md.enumerateDevices = async () => t.devices.map(d => ({kind: 'audioinput', deviceId: t.labels ? d.id : '', label: t.labels ? d.label : ''}))
 }
@@ -83,6 +87,9 @@ try {
   const onlyLastLive = async () => { const n = await live(); assert(n.at(-1) > 0, 'the new stream is live'); assert(n.slice(0, -1).every(x => x === 0), `older streams are stopped: ${n}`) }
   const set = o => page.evaluate(x => Object.assign(window.__t, x), o)
   const shot = name => page.screenshot({path: path.join(SHOTS, name)})
+  const saved = () => page.evaluate(k => { const c = JSON.parse(localStorage.getItem(k)); return [c.audioSource, c.audioDevice] }, LS_CFG)
+  const heard = name => page.waitForFunction(n => window.__viz.engine.kind === 'mic' && window.__viz.engine.label === n, name, {timeout: 5000})
+  const lastAudio = () => page.evaluate(() => window.__t.calls.at(-1)[1].audio)
   const step = async (name, fn) => { await fn(); console.log('ok  ' + name) }
   fs.mkdirSync(SHOTS, {recursive: true})
 
@@ -142,7 +149,7 @@ try {
     await src('tab').click()
     await sound('tab')
     assert.equal(await label(), 'TAB AUDIO')
-    assert.match(await page.locator('#hint').textContent(), /avoids the sharing banner/)
+    assert.equal(await page.locator('#hint').textContent(), 'System audio avoids the sharing banner')
     await page.evaluate(() => window.__viz.engine.useAmbient())
     await src('system').click()
     await sound('tab')
@@ -150,25 +157,50 @@ try {
     await onlyLastLive()
   })
 
-  await step('input device: asks for names, then the chosen device by exact id', async () => {
-    await src('device').click()
-    const sel = page.locator('#selAudioDevice')
-    await sel.waitFor({state: 'visible'})
-    assert.deepEqual(await sel.locator('option:not([disabled])').allTextContents(), ['Mac Mic', 'USB <Line> In'])
-    assert.equal(await page.evaluate(() => window.__viz.engine.kind), 'tab')
-    await sel.selectOption('usb')
-    await sound('device')
-    assert.equal(await label(), 'USB <LINE> IN')
-    const [, o] = await page.evaluate(() => window.__t.calls.at(-1))
-    assert.deepEqual(o.audio, {echoCancellation: false, noiseSuppression: false, autoGainControl: false, deviceId: {exact: 'usb'}, channelCount: {ideal: 2}})
+  const RAW = {echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: {ideal: 2}}
+  await step('mic / input: one option, the device picked in the prompt is named and saved', async () => {
+    assert.deepEqual(await page.locator('.p-src b').allTextContents(), ['Mic / input', 'Tab audio', 'System audio'])
+    assert.equal(await page.locator('.opt[data-v=device]').count(), 0)
+    assert.equal(await page.locator('#bAudioNext').isVisible(), false)
+    await set({pick: 'usb'})
+    await src('mic').click()
+    await heard('USB <LINE> IN')
+    assert.deepEqual(await lastAudio(), RAW)
+    assert.equal(await toast(), 'Listening to USB <Line> In')
+    assert.deepEqual(await saved(), ['mic', 'usb'])
     await onlyLastLive()
     await page.waitForTimeout(3500)
+    await page.locator('#audioInput').scrollIntoViewIfNeeded()
     await shot('panel.png')
   })
 
-  await step('devicechange refreshes the list', async () => {
-    await page.evaluate(() => { window.__t.devices.push({id: 'bh', label: 'BlackHole 2ch (Virtual)'}); navigator.mediaDevices.dispatchEvent(new Event('devicechange')) })
-    await page.waitForFunction(() => /BlackHole/.test(document.getElementById('selAudioDevice').textContent))
+  await step('the M key reuses the saved device', async () => {
+    await set({pick: ''})
+    await page.evaluate(() => window.__viz.engine.useAmbient())
+    await page.keyboard.press('m')
+    await heard('USB <LINE> IN')
+    assert.deepEqual(await lastAudio(), {...RAW, deviceId: {ideal: 'usb'}})
+  })
+
+  await step('an unplugged device falls back to the default and is kept for later', async () => {
+    await page.evaluate(() => { window.__t.usb = window.__t.devices.pop() })
+    await src('mic').click()
+    await heard('MAC MIC')
+    assert.equal(await toast(), 'Listening to Mac Mic')
+    await page.waitForTimeout(200)
+    assert.deepEqual(await saved(), ['mic', 'usb'])
+    await page.evaluate(() => { window.__t.devices.push(window.__t.usb) })
+    await src('mic').click()
+    await heard('USB <LINE> IN')
+  })
+
+  await step('Change device moves to the next input', async () => {
+    await page.locator('#bAudioNext').click()
+    await heard('MAC MIC')
+    assert.deepEqual(await saved(), ['mic', 'macmic'])
+    await page.locator('#bAudioNext').click()
+    await heard('USB <LINE> IN')
+    await onlyLastLive()
   })
 
   await step('a late answer to an older prompt is dropped', async () => {
@@ -189,23 +221,26 @@ try {
   })
 
   await step('source and device are remembered, presets and exports leave them alone', async () => {
-    await src('device').click()
-    await sound('device')
+    await src('mic').click()
+    await sound('mic')
     await page.locator('#bPresetReset').click()
     assert.equal(await page.evaluate(() => 'audioDevice' in window.__viz.serialize()), false)
     await page.locator('#bAudioStop').click()
     await sound('ambient')
     await open('dev=1')
-    assert.deepEqual(await page.evaluate(() => [window.__viz.cfg.audioSource, window.__viz.cfg.audioDevice, window.__viz.engine.kind]), ['device', 'usb', 'ambient'])
-    assert.match(await src('device').textContent(), /suggested/)
+    assert.deepEqual(await page.evaluate(() => [window.__viz.cfg.audioSource, window.__viz.cfg.audioDevice, window.__viz.engine.kind]), ['mic', 'usb', 'ambient'])
+    assert.match(await src('mic').textContent(), /suggested/)
   })
 
-  await step('a loopback device is picked by itself when nothing is saved', async () => {
-    await open('reset=1&dev=1')
-    await page.evaluate(() => window.__t.devices.push({id: 'bh', label: 'BlackHole 2ch (Virtual)'}))
-    await src('device').click()
-    await sound('device')
-    assert.match(await label(), /BLACKHOLE/)
+  await step("the old 'device' source becomes mic, in saved configs and in ?audio=", async () => {
+    const cfg = () => page.evaluate(() => [window.__viz.cfg.audioSource, window.__viz.cfg.audioDevice])
+    await page.evaluate(k => localStorage.setItem(k, JSON.stringify({...JSON.parse(localStorage.getItem(k)), audioSource: 'device'})), LS_CFG)
+    await open('dev=1')
+    assert.deepEqual(await cfg(), ['mic', 'usb'])
+    for (const id of ['device', 'mic']) {
+      await open('reset=1&dev=1&audio=' + id)
+      assert.deepEqual(await cfg(), ['mic', ''])
+    }
   })
 
   assert.deepEqual(errors, [])

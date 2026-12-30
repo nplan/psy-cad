@@ -24,7 +24,7 @@ export function mountPanel({
   getSamples,
   getBoard,
   onSound,
-  onDevice,
+  onNextInput,
   getSound,
 }) {
   const root = document.getElementById('panel')
@@ -125,8 +125,7 @@ export function mountPanel({
         ${AUDIO_SOURCES.map(s => `
           <button type="button" class="p-src" data-src="${s.id}">${svg(s.id)}<span><b>${s.name}</b><small>${s.hint}</small></span><em class="tag"></em></button>`).join('')}
       </div>
-      <label class="p-field" id="audioDeviceRow" hidden><span>Device</span><select id="selAudioDevice"></select></label>
-      <div class="p-btns" id="audioStopRow" hidden><button type="button" id="bAudioStop">Stop listening</button></div>
+      <div class="p-btns" id="audioStopRow" hidden><button type="button" id="bAudioStop">Stop listening</button><button type="button" id="bAudioNext" title="Switch to the next connected input">Change device</button></div>
     </details>`
   knobContainer.innerHTML = KNOB_SECTIONS.map(sec => `
     <div class="p-section" data-section="${sec.id}">
@@ -221,7 +220,6 @@ export function mountPanel({
   }
 
   // ---- Audio input picker ----
-  let inputs = []
   function syncAudio() {
     const live = getSound()
     for (const b of root.querySelectorAll('.p-src')) {
@@ -231,23 +229,15 @@ export function mountPanel({
       b.querySelector('.tag').textContent = on ? 'live' : hinted ? 'suggested' : ''
     }
     $('audioStopRow').hidden = live === 'off'
-    $('audioDeviceRow').hidden = !(live === 'device' || cfg.audioSource === 'device') || !inputs.length
-    const sel = $('selAudioDevice'), known = inputs.some(d => d.id === cfg.audioDevice)
-    sel.innerHTML = (known ? '' : `<option value="" disabled>${cfg.audioDevice ? 'Saved device not connected' : 'Choose a device…'}</option>`)
-      + inputs.map(d => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join('')
-    sel.value = known ? cfg.audioDevice : ''
+    $('bAudioNext').hidden = live !== 'mic'
   }
-  function setInputs(list) { inputs = list; syncAudio() }
   function showAudio() {
     $('audioInput').open = true
     $('audioInput').scrollIntoView({block: 'center'})
   }
   root.querySelectorAll('.p-src').forEach(b => b.addEventListener('click', () => onSound(b.dataset.src)))
   $('bAudioStop').addEventListener('click', () => onSound('off'))
-  $('selAudioDevice').addEventListener('change', e => {
-    e.target.blur()   // so F and the other shortcuts keep working
-    onDevice(e.target.value)
-  })
+  $('bAudioNext').addEventListener('click', onNextInput)
 
   for (const c of CHOICES) {
     $('c_' + c.key).addEventListener('change', e => {
@@ -472,7 +462,7 @@ export function mountPanel({
   }
 
   sync()
-  return {sync, syncAudio, setInputs, showAudio, renderSamples, renderPresetList, updateMeters}
+  return {sync, syncAudio, showAudio, renderSamples, renderPresetList, updateMeters}
 }
 
 function esc(s) {

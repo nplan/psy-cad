@@ -8,7 +8,7 @@
 //  (club.js) replaces colour and light with kick-locked washes. Rendering is
 //  camera-relative (eye at z = 0).
 // =====================================================================================
-import {AudioEngine, listInputs, sourceError} from './audio.js'
+import {AudioEngine, inputIds, sourceError} from './audio.js'
 import {Scene} from './scene.js'
 import {Fly3DContext, mat4Perspective, mat4LookAt} from './fly3d.js'
 import {PcbFlyWorld} from './worlds/pcb-world.js'
@@ -535,19 +535,22 @@ function rememberSource(kind) {
   saveConfig(cfg)
 }
 
-/** The saved input device, else a loopback device, else ask in the panel (returns null). */
-async function chooseInput(current) {
-  const list = await listInputs({ask: true})
-  if (panel) panel.setInputs(list)
-  if (!current()) return null
-  const found = cfg.audioDevice ? list.find(d => d.id === cfg.audioDevice)
-    : list.find(d => /blackhole|loopback|soundflower|vb-?cable/i.test(d.label))
-  if (found) return found
-  rememberSource('device')
-  syncSound()
-  openAudioPicker()
-  toast(!list.length ? 'No audio input found' : cfg.audioDevice ? 'The saved input is not connected. Choose another in the panel' : 'Choose an input device in the panel', 5000)
-  return null
+/** Save the input the browser really opened. If the saved one is only unplugged, keep it for next time. */
+async function rememberInput(current) {
+  const {id} = audio.input()
+  if (!id || id === cfg.audioDevice) return
+  if (cfg.audioDevice && !(await inputIds()).includes(cfg.audioDevice)) return
+  if (!current()) return
+  cfg.audioDevice = id
+  saveConfig(cfg)
+}
+
+/** Move the live mic / input to the next connected device. */
+async function nextInput() {
+  const ids = await inputIds()
+  if (liveSource() !== 'mic' || !ids.length) return
+  cfg.audioDevice = ids[(ids.indexOf(audio.input().id) + 1) % ids.length]
+  handleSound('mic')
 }
 
 let soundReq = 0   // only the newest request may start; an older prompt answered late is dropped
@@ -560,19 +563,14 @@ async function handleSound(kind) {
     return
   }
   try {
-    let device = null
-    if (kind === 'device') {
-      device = await chooseInput(current)
-      if (!device) return
-      cfg.audioDevice = device.id
-    }
-    const got = await audio.useStream(kind, {device: device ? device.id : '', current})
+    const got = await audio.useStream(kind, {device: cfg.audioDevice, current})
     if (!got) return
     rememberSource(kind)
     syncSound()
     if (kind === 'system' && got === 'tab') toast('That is one tab only. Pick "Entire Screen" to hear everything', 5000)
-    else toast(got === 'mic' ? 'Listening to microphone' : got === 'device' ? `Listening to ${device.label}` : `Capturing ${got} audio`)
+    else toast(got === 'mic' ? `Listening to ${audio.input().label}` : `Capturing ${got} audio`)
     showSourceHint(got)
+    if (got === 'mic') await rememberInput(current)
   } catch (e) {
     if (!current()) return
     audio.useAmbient()
@@ -604,7 +602,7 @@ function showSourceHint(kind) {
   if (kind === 'system' && !isFullscreen()) showHint('Press F or click for fullscreen', fullscreen)
   else if (kind === 'tab' && !tabHintShown) {
     tabHintShown = true
-    showHint('System audio or an input device avoids the sharing banner', openAudioPicker)
+    showHint('System audio avoids the sharing banner', openAudioPicker)
   }
 }
 
@@ -646,10 +644,6 @@ function wire() {
   poke()
   $('hint').addEventListener('click', () => { hideHint(); hintAction && hintAction() })
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, hideHint)
-  // Fill the device list when names are already allowed; never prompts.
-  const refreshInputs = () => listInputs().then(list => panel && panel.setInputs(list)).catch(() => {})
-  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', refreshInputs)
-  refreshInputs()
 
   addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return
@@ -773,7 +767,7 @@ if (CAPTURE) {
     getSamples: () => samplesForType(cfg.cadType),
     getBoard: () => board,
     onSound: handleSound,
-    onDevice: id => { cfg.audioDevice = id; handleSound('device') },
+    onNextInput: nextInput,
     getSound: liveSource,
   })
   window.__viz.dock = dock
