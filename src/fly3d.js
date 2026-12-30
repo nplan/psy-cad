@@ -176,7 +176,7 @@ float beatAccent(float seed, float worldZ, float beatPhase, float beatTotal, flo
 }
 `
 
-// 1. Instanced thick 3D line segments (PCB tracks, pours, vias, silk; Tables grid)
+// 1. Instanced thick 3D line segments (PCB tracks, pours, vias, silk; Spreadsheets grid)
 export const VS_LINE3D = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aCorner;  // x in [0,1] along seg, y in [-1,1] across width
@@ -191,6 +191,7 @@ layout(location = 6) in vec3 aPart;    // per-part radial data: x = min radius a
 
 uniform mat4 uModel;
 uniform float uExplode;
+uniform float uSoftJoin;   // 1 = finely stepped curves (roles 1 and up) meet without the join overlap
 // Radial parting (Mechanical interior fly-through). All in model units; uPartR = 0 is off.
 uniform float uPart;       // parting strength (0 = walls only fade, 1 = corridor fully cleared)
 uniform float uPartZ;      // camera position along the model z axis
@@ -326,7 +327,7 @@ void main() {
 
   // Slightly extend endpoints by 0.4px for clean joins
   // (not for plotted strokes: overlapping ends would bead along finely tessellated curves)
-  vec2 endExt = uPen.y > 0.0 ? vec2(0.0) : dir * (aCorner.x * 2.0 - 1.0) * min(corePx * 0.35, 1.0);
+  vec2 endExt = uPen.y > 0.0 ? vec2(0.0) : dir * (aCorner.x * 2.0 - 1.0) * min(min(corePx * 0.35, 1.0), aMeta.x > 0.5 ? 1.0 - uSoftJoin : 1.0);
   vec2 screenPos = mix(s0, s1, aCorner.x) + perp * (aCorner.y * haloPx) + endExt;
 
   vec4 clip = mix(c0, c1, aCorner.x);
@@ -448,7 +449,7 @@ in vec3 vColor;
 in float vAlpha;
 in float vGlow;
 in float vSeed;
-uniform float uAnim;   // Tables sparkline phase, wrapped by the caller at 4π
+uniform float uAnim;   // Spreadsheets sparkline phase, wrapped by the caller at 4π
 out vec4 o;
 
 // Sparkline curve in [-1, 1]; frequencies 0.5/1/1.5 in t keep a 4π wrap seamless.
@@ -505,7 +506,7 @@ void main() {
 }
 `
 
-// 4. Instanced 3D SDF Glyphs (Tables world: razor-sharp digits, headers, formulas)
+// 4. Instanced 3D SDF Glyphs (Spreadsheets world: razor-sharp digits, headers, formulas)
 export const VS_GLYPH3D = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aUnit;     // [0, 1] x [0, 1]
@@ -597,7 +598,7 @@ void main() {
 }
 `
 
-// 5. Rolling SDF digits (Tables world). Each instance is one digit slot of a live
+// 5. Rolling SDF digits (Spreadsheets world). Each instance is one digit slot of a live
 //    cell. Values live in a small RGBA32F texture (one row per pooled sheet), so the
 //    CPU uploads a few hundred floats per frame and the GPU rolls the digit strips.
 //    Texel = (a, b, s, flags): flags = mode + 2·negative + 4·topPlace.
@@ -836,6 +837,7 @@ export class Fly3DContext {
     if (u.uExplode) gl.uniform1f(u.uExplode, 0)
     if (u.uPartR) gl.uniform1f(u.uPartR, 0)   // radial parting off unless a world enables it
     if (u.uAlphaMul) gl.uniform1f(u.uAlphaMul, 1)
+    if (u.uSoftJoin) gl.uniform1f(u.uSoftJoin, 0)
     if (u.uPen) gl.uniform2f(u.uPen, 0, 0)         // progressive drawing off
     if (u.uScroll) gl.uniform4f(u.uScroll, 0, 0, 0, 0) // scroll window off
     if (u.uBands) { const b = frame.bands || ONE3; gl.uniform3f(u.uBands, b[0], b[1], b[2]) }

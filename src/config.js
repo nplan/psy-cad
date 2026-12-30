@@ -31,7 +31,7 @@ export const PALETTE_LIST = [
 export const CAD_TYPES = [
   {id: 'pcb3d',  name: 'PCB',         icon: 'pcb3d',  world3d: true},
   {id: 'mech',   name: 'Mechanical',  icon: 'mech',   world3d: true},
-  {id: 'tables', name: 'Tables',      icon: 'tables', world3d: true},
+  {id: 'tables', name: 'Spreadsheets', icon: 'tables', world3d: true},
   {id: 'drawing', name: 'Drawing',    icon: 'drawing', world3d: true},
   {id: 'code',   name: 'Code',        icon: 'code',   world3d: true},
 ]
@@ -91,11 +91,12 @@ export const KNOB_GROUPS = [
   {
     id: 'vis-tables',
     section: 'vis',
-    title: 'Tables',
+    title: 'Spreadsheets',
     world: 'tables',
     knobs: [
-      {key: 'tableSpacing', label: 'Sheet spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
-      {key: 'tableDensity', label: 'Grid density',  min: 0.4,  max: 1.0, step: 0.05, def: 1.00},
+      {key: 'tableSpacing', label: 'Layer spacing', min: 0.45, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'tableDensity', label: 'Sheet density', min: 0.4,  max: 1.0, step: 0.05, def: 1.00,
+        hint: 'How many of the sheets and charts in each layer are shown'},
       {key: 'tableRecalc',  label: 'Recalc speed',  min: 0.0,  max: 2.0, step: 0.05, def: 0.85},
     ],
   },
@@ -105,7 +106,9 @@ export const KNOB_GROUPS = [
     title: 'Drawing',
     world: 'drawing',
     knobs: [
-      {key: 'drawSpacing', label: 'Sheet spacing', min: 0.6, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'drawSpacing', label: 'Layer spacing', min: 0.6, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'drawDensity', label: 'Sheet density', min: 0.4, max: 1.0, step: 0.05, def: 1.00,
+        hint: 'How many of the sheets in each layer are shown'},
       {key: 'drawPace',    label: 'Plotter pace',  min: 0.5, max: 3.0, step: 0.05, def: 1.00,
         hint: 'How early each sheet is finished as it approaches'},
     ],
@@ -116,7 +119,7 @@ export const KNOB_GROUPS = [
     title: 'Code',
     world: 'code',
     knobs: [
-      {key: 'codeSpacing', label: 'Pane spacing',  min: 0.6, max: 2.2, step: 0.05, def: 1.00},
+      {key: 'codeSpacing', label: 'Layer spacing', min: 0.6, max: 2.2, step: 0.05, def: 1.00},
       {key: 'codeSpeed',   label: 'Typing speed',  min: 0.0, max: 3.0, step: 0.05, def: 1.00},
     ],
   },
@@ -166,6 +169,10 @@ export const KNOB_GROUPS = [
     title: 'Flight',
     knobs: [
       {key: 'flySpeed',       label: 'Flight speed',    min: 0.0,  max: 3.0,  step: 0.05,  def: 0.78},
+      {key: 'idleSpeed',      label: 'Idle speed',      min: 0.0,  max: 1.0,  step: 0.01,  def: 0.10, fmt: v => Math.round(v * 100) + '%',
+        hint: 'Speed with no music playing, as a share of Flight speed. 100% = never slow down'},
+      {key: 'idleEase',       label: 'Idle ease',       min: 0.5,  max: 8.0,  step: 0.1,   def: 2.5, fmt: v => v.toFixed(1) + ' s',
+        hint: 'How long the change takes, down to the crawl and back up when music returns'},
       {key: 'flyFov',         label: 'Field of view',   min: 35,   max: 95,   step: 1,     def: 62, fmt: v => Math.round(v) + '°'},
       {key: 'flyFog',         label: 'Fog / depth',     min: 0.25, max: 2.5,  step: 0.05,  def: 1.00},
       {key: 'flySway',        label: 'Camera sway',     min: 0.0,  max: 2.0,  step: 0.05,  def: 0.62},
@@ -205,7 +212,8 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 //               mech knobs now mean module spacing, corridor width, parting and roll.
 // v9 (Round 3): Drawing and Code worlds with their own knobs. Nothing to migrate.
 // v10 (Round 5): reactivity style (Mood / Club) and the Club knobs. Nothing to migrate.
-export const CONFIG_VERSION = 10
+// v11 (Round 7): idle speed and ease, Drawing sheet density. Nothing to migrate.
+export const CONFIG_VERSION = 11
 
 /** Retired mechanical sample ids (and URL shorthands) that now open the FENRIR world. */
 export const MECH_SAMPLE = 'mech-fenrir'
@@ -213,6 +221,10 @@ const MECH_ALIASES = new Set(['mech', 'mechanical', 'voron', 'neoracer', 'neo', 
   'mech-voron', 'mech-neoracer', 'mech-fenrir'])
 export const DRAWING_SAMPLE = 'mech-drawing'
 export const CODE_SAMPLE = 'code'
+// The Spreadsheets world was called Tables until v11. Its ids stay, so old links, saved
+// settings and presets keep working.
+export const SHEETS_SAMPLE = 'tables-sdf'
+const SHEETS_ALIASES = new Set(['tables-sdf', 'tables', 'table', 'spreadsheets', 'spreadsheet', 'sheets', 'sheet'])
 const DRAWING_ALIASES = new Set(['mech-drawing', 'drawing', 'blueprint', 'cad-drawing'])
 const CODE_ALIASES = new Set(['code', 'editor', 'ide'])
 export function canonicalSampleId(id) {
@@ -220,6 +232,7 @@ export function canonicalSampleId(id) {
   const s = id.trim().toLowerCase()
   if (DRAWING_ALIASES.has(s)) return DRAWING_SAMPLE
   if (CODE_ALIASES.has(s)) return CODE_SAMPLE
+  if (SHEETS_ALIASES.has(s)) return SHEETS_SAMPLE
   if (MECH_ALIASES.has(s) || s.startsWith('cern')) return MECH_SAMPLE
   return id.trim()
 }
@@ -281,7 +294,7 @@ const num = v => { const n = parseFloat(v); return isFinite(n) ? n : undefined }
 /** Cleanly merge and clamp any v2 or v3 settings JSON into a complete v3 config object. */
 const LEGACY_TYPES = {
   cern: 'mech', pcb: 'pcb3d', schematic: 'pcb3d', chip: 'pcb3d',
-  mechanical: 'mech', floorplan: 'pcb3d', topo: 'pcb3d', csv: 'tables',
+  mechanical: 'mech', floorplan: 'pcb3d', topo: 'pcb3d', csv: 'tables', spreadsheets: 'tables',
 }
 
 const RETIRED_KEYS = ['bassReact', 'midReact', 'highReact', 'intensity', 'textureRes', 'mechYaw', 'tableCursor']
@@ -404,11 +417,12 @@ export function loadConfig() {
     const w = Q.get('world').trim().toLowerCase()
     if (w === 'pcb' || w === 'wren' || w === 'wren-v' || w === 'pcb3d') { cfg.cadType = 'pcb3d'; cfg.sampleId = 'wren-v' }
     else if (canonicalSampleId(w) === MECH_SAMPLE) { cfg.cadType = 'mech'; cfg.sampleId = MECH_SAMPLE }
-    else if (w === 'tables' || w === 'sheet' || w === 'tables-sdf') { cfg.cadType = 'tables'; cfg.sampleId = 'tables-sdf' }
+    else if (canonicalSampleId(w) === SHEETS_SAMPLE) { cfg.cadType = 'tables'; cfg.sampleId = SHEETS_SAMPLE }
     else if (canonicalSampleId(w) === DRAWING_SAMPLE) { cfg.cadType = 'drawing'; cfg.sampleId = DRAWING_SAMPLE }
     else if (canonicalSampleId(w) === CODE_SAMPLE) { cfg.cadType = 'code'; cfg.sampleId = CODE_SAMPLE }
   }
-  if (Q.has('cad') && CAD_TYPES.some(c => c.id === Q.get('cad'))) cfg.cadType = Q.get('cad')
+  const cad = Q.get('cad') === 'spreadsheets' ? 'tables' : Q.get('cad')
+  if (CAD_TYPES.some(c => c.id === cad)) cfg.cadType = cad
   if (Q.has('sample')) cfg.sampleId = canonicalSampleId(Q.get('sample'))
   if (Q.has('layers')) {
     const on = Q.get('layers').split(',')

@@ -1,6 +1,6 @@
 // =====================================================================================
 //  GLYPH ATLAS — runtime SDF glyphs (exact 2D Euclidean distance transform) shared by the
-//  Tables, Drawing and Code worlds.
+//  Spreadsheets, Drawing and Code worlds.
 // =====================================================================================
 export const FIRST_CHAR = 32
 export const LAST_CHAR = 126

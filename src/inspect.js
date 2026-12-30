@@ -62,9 +62,9 @@ export function createInspector({audio, state, stepFrame}) {
   let blocks = 0, steps = 0, last = null
   let beats = 0, lastBeatT = -1e9, haloPeak = 0, kickPeak = 0
   let washPeak = 0, washMin = 1, clubKickT = -1e9
-  let trace = []
+  let trace = [], flightRows = []
 
-  const reset = () => { blocks = steps = beats = 0; lastBeatT = clubKickT = -1e9; haloPeak = kickPeak = 0; trace = []; last = null }
+  const reset = () => { blocks = steps = beats = 0; lastBeatT = clubKickT = -1e9; haloPeak = kickPeak = 0; trace = []; flightRows = []; last = null }
 
   function feedUntil(t) {
     while ((blocks + 1) * QUANTUM <= t * rate + 1e-6) {
@@ -114,6 +114,7 @@ export function createInspector({audio, state, stepFrame}) {
         }
         const c = state.cam
         trace.push([...c.pos, ...c.look, c.bank, c.fov])
+        flightRows.push({z: c.pos[2], sound: state.sound, present: state.present})
       }
       return this.read()
     },
@@ -125,6 +126,7 @@ export function createInspector({audio, state, stepFrame}) {
       return {
         t, step: steps,
         camera: [...state.cam.pos],
+        flight: {speed: state.flyVel, music: state.present},
         mood: {
           hue: mood.hue, targetHue: mood.targetHue, valence: mood.valence, arousal: mood.arousal,
           key: key && key.name, mode: key && key.mode, live: mood.live,
@@ -145,5 +147,8 @@ export function createInspector({audio, state, stepFrame}) {
 
     /** Camera state at every step: [x, y, z, lookX, lookY, bank, fov]. */
     trace: () => trace,
+
+    /** Forward flight at every step, for checkFlight() in src/flight.js. */
+    flight: () => ({rows: flightRows, dt: INSPECT_DT, settings: state.flight}),
   }
 }

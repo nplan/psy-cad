@@ -1,12 +1,15 @@
 // =====================================================================================
-//  WORLD 3: TABLES — Infinite fly-through of numeric & formula spreadsheet sheets
-//  with a runtime exact 2D Euclidean Distance Transform (EDT) SDF glyph atlas.
-//  Sheets face the camera. Column B and CALC recalculate with rolling digits
-//  (GPU digit strips fed by a tiny float texture), FX = B + CALC per row, the
-//  totals row sums the live columns as they roll, and TREND holds live sparklines.
+//  WORLD 3: SPREADSHEETS (id "tables") — a flight through layers of live spreadsheets
+//  and chart sheets (charts.js), hung at many depths by layers.js.
+//  On the live sheets, column B and CALC recalculate with rolling digits (GPU digit
+//  strips fed by a tiny float texture), FX = B + CALC per row, the totals row sums the
+//  live columns as they roll, and TREND holds live sparklines. Chart sheets draw
+//  themselves as they come closer. Formula links run through the whole stack.
 // =====================================================================================
 import {mat4Plane, wrapPhase} from '../fly3d.js'
-import {buildSdfAtlas, FIRST_CHAR, LAST_CHAR, ATLAS_COLS, ASCII_ROWS as ATLAS_ROWS} from '../glyph-atlas.js'
+import {buildSdfAtlas, pushGlyph as atlasGlyph, FIRST_CHAR, LAST_CHAR, ATLAS_COLS, ASCII_ROWS as ATLAS_ROWS, GLYPH_CAP, GLYPH_BASE} from '../glyph-atlas.js'
+import {CHARTS, CHART_W, CHART_H, buildChart} from './charts.js'
+import {flightLayers, layerFrame, veilBehind, buildThroughWires, drawThroughWires, LAYER_GAP} from './layers.js'
 
 // Deterministic PRNG for procedural spreadsheet generation
 function mulberry32(seed) {
@@ -109,6 +112,13 @@ const ROW_SCALE = 0.66      // static cell text height / row height
 const LIVE_SCALE = 0.74     // rolling digits height / row height
 const TOTAL_SCALE = 0.64    // totals row digits, relative to a body row
 const LIVE_ALPHA = 0.97
+const SHEET_W = CHART_W / 100, SHEET_H = CHART_H / 100
+const SLOT_STEP = 5         // sheets of one layer are this far apart in the running order
+const DRAW_START = 0.86     // a chart starts to draw at this share of the view depth…
+const DRAW_END = 2.8        // …and is complete this far ahead
+const DRAW_TIP = 0.05       // share of the chart that still glows behind the pen
+const WIRE_INK = 0.8        // formula links between the layers
+const VEIL_EXTRA = 0.13     // cells are denser than line drawings, so dim the background more
 
 /** Parse a static numeric cell like "+1.2%", "-$420", "4.1e-3", "12.50". */
 function parseCell(txt) {
@@ -179,8 +189,8 @@ function buildSheetGeometry(fly, seed) {
   const liveB = schema.live
   const signed = !!liveB.signed || liveB.lo < 0
 
-  const sheetW = 3.55
-  const sheetH = 2.28
+  const sheetW = SHEET_W
+  const sheetH = SHEET_H
   const left = -sheetW * 0.5
   const top = sheetH * 0.5
 
@@ -371,6 +381,34 @@ function buildSheetGeometry(fly, seed) {
   }
 }
 
+/** Chart marks → GPU buffers, each mark revealed at its place in the drawing order. */
+function compileChart(fly, atlas, chart) {
+  const W = v => (v - CHART_W / 2) / 100, H = v => (v - CHART_H / 2) / 100, at = n => n / chart.order
+  const lines = [], ld = [], quads = [], qd = [], glyphs = [], gd = []
+  chart.lines.forEach((l, i) => {
+    lines.push(W(l.p[0]), H(l.p[1]), (l.p[2] || 0) / 100, W(l.q[0]), H(l.q[1]), (l.q[2] || 0) / 100, l.w / 100, l.a, l.role, hash1(i >> 4))
+    ld.push(at(l.n), at(l.n + 1))
+  })
+  chart.quads.forEach((q, i) => {
+    // Shapes are drawn 1.15 times larger inside the shader and fade at their rim.
+    quads.push(W(q.x), H(q.y), 0, q.hx / 100, q.hy / 100, 0, q.shape, q.role, hash1(i * 0.7), q.a); qd.push(at(q.n))
+  })
+  for (const t of chart.texts) {
+    const h = t.h / GLYPH_CAP, adv = t.h * 0.84, w = t.s.length * adv
+    let x = t.x - (t.align === 1 ? w : t.align === 2 ? w / 2 : 0)
+    ;[...t.s].forEach((ch, i) => {
+      if (atlasGlyph(glyphs, atlas, ch, W(x + adv / 2 - h / 2), H(t.y - GLYPH_BASE * h), h / 100, t.role, hash1(t.y), hash1(t.x), t.a)) gd.push(at(t.n + 2 * i / t.s.length))
+      x += adv
+    })
+  }
+  return {
+    chart: chart.name,
+    lines: fly.createLineVAO(new Float32Array(lines), null, null, new Float32Array(ld)),
+    quads: fly.createQuadVAO(new Float32Array(quads), new Float32Array(qd)),
+    glyphs: fly.createGlyphVAO(new Float32Array(glyphs), new Float32Array(gd)),
+  }
+}
+
 // ---- Live value texels --------------------------------------------------------------
 function writeRoll(out, o, st, dec) {
   const aa = Math.abs(st.a), bb = Math.abs(st.b)
@@ -418,49 +456,42 @@ function mul4(a, b) {
   return o
 }
 
-// Deterministic per-sheet-instance offsets so each sheet's progress bar
-// run on their own phase (no synchronized marching, no jumps between stations).
-const instanceSeed = (k, s) => hash1(k * 4.17 + s * 1.31 + 0.5)
-
 const POOL_SIZE = 8
 
 export class TablesFlyWorld {
   constructor(fly) {
     this.fly = fly
     this.ready = false
-    this.atlasTex = null
-    this.sheets = []
+    this.sheets = []   // running order: live sheets and charts take turns
+    this.last = null   // last frame's layout, for tests (__viz.world().last)
     this.meta = {
       id: 'tables',
-      name: 'Infinite Spreadsheets',
-      credit: 'Tables: Procedural SDF Numeric Grids',
+      name: 'Layered Spreadsheets',
+      credit: 'Spreadsheets and charts: procedural sample data',
     }
     this.stats = {}
   }
 
   async load(onStatus) {
     if (this.ready) return
-    const gl = this.fly.gl
+    const {fly} = this, {gl} = fly
     onStatus && onStatus('GENERATING SDF GLYPH ATLAS')
-    this.atlasTex = buildSdfAtlas(gl).tex
-    onStatus && onStatus('BUILDING SPREADSHEET SHEETS')
-    let totalGlyphs = 0, totalLines = 0, totalDigits = 0
-    for (let i = 0; i < POOL_SIZE; i++) {
-      const sh = buildSheetGeometry(this.fly, 1001 + i * 37)
-      sh.row = i
-      this.sheets.push(sh)
-      totalGlyphs += sh.glyphCount
-      totalLines += sh.lineCount
-      totalDigits += sh.digitCount
-    }
+    this.atlas = buildSdfAtlas(gl)
+    onStatus && onStatus('BUILDING SPREADSHEETS AND CHARTS')
+    const live = Array.from({length: POOL_SIZE}, (_, i) => Object.assign(buildSheetGeometry(fly, 1001 + i * 37), {row: i}))
+    const charts = CHARTS.map((spec, i) => compileChart(fly, this.atlas, buildChart(spec, 77 + i * 13)))
+    this.sheets = []
+    for (let i = 0; i < Math.max(live.length, charts.length); i++) this.sheets.push(...[live[i], charts[i]].filter(Boolean))
+    const avg = f => Math.round(live.reduce((n, sh) => n + f(sh), 0) / POOL_SIZE)
     this.stats = {
-      sheetsInPool: POOL_SIZE,
-      avgGlyphsPerSheet: Math.round(totalGlyphs / POOL_SIZE),
-      avgDigitSlotsPerSheet: Math.round(totalDigits / POOL_SIZE),
-      avgLinesPerSheet: Math.round(totalLines / POOL_SIZE),
+      liveSheets: POOL_SIZE,
+      charts: charts.length,
+      avgGlyphsPerSheet: avg(sh => sh.glyphCount),
+      avgDigitSlotsPerSheet: avg(sh => sh.digitCount),
+      avgLinesPerSheet: avg(sh => sh.lineCount),
       atlasSize: `${ATLAS_COLS * 64}x${ATLAS_ROWS * 64}`,
     }
-    // Live values: one RGBA32F texel per value, one texture row per pooled sheet.
+    // Live values: one RGBA32F texel per value, one texture row per live sheet.
     this.vals = new Float32Array(VALS_W * POOL_SIZE * 4)
     this.valsTex = gl.createTexture()
     gl.bindTexture(gl.TEXTURE_2D, this.valsTex)
@@ -471,7 +502,9 @@ export class TablesFlyWorld {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.bindTexture(gl.TEXTURE_2D, null)
 
-    this.marker = this.fly.createQuadVAO(new Float32Array([0, 0, 0.03, 0.5, 0.5, 0, 3, 3, 0.4, 0.42]))
+    this.marker = fly.createQuadVAO(new Float32Array([0, 0, 0.03, 0.5, 0.5, 0, 3, 3, 0.4, 0.42]))
+    this.backing = fly.createQuadVAO(new Float32Array([0, 0, -0.004, SHEET_W / 2, SHEET_H / 2, 0, 5, 5, 0, 1]))
+    this.wires = buildThroughWires(fly, 8, {roles: [2, 0, 4]})
     // Integrated phases (advanced by dt × speed each frame). Changing a speed knob
     // changes the rate only, so values and progress never jump.
     this.recalcPhase = 0
@@ -481,100 +514,78 @@ export class TablesFlyWorld {
 
   render(ctx) {
     if (!this.ready) return
-    const {gl} = this.fly
+    const {fly} = this, {gl, progLine, progQuad, progGlyph, progDigit} = fly
     const {cfg, flyZ, frame} = ctx
-
-    const sheetGap = 2.55 * (cfg.tableSpacing ?? 1)
-    const fogEnd = frame.fogEnd
-    const tFrame = {...frame, fogEnd, nearFade0: 0.18, nearFade1: 0.7}
-    const density = Math.max(0.35, Math.min(1.0, cfg.tableDensity ?? 1))
-    // Sheet half-size is 1.03 × 0.66 at sc 0.58, so these spots never overlap.
-    const spots = density > 0.62
-      ? [[-1.16, 0.74], [1.16, 0.74], [-1.16, -0.74], [1.16, -0.74]]
-      : [[-1.12, 0], [1.12, 0]]
-    const sc = 0.58
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     const recalc = cfg.tableRecalc ?? 0.85
     this.recalcPhase += dt * (0.28 + recalc * 0.55)
     this.progressPhase += dt * (0.45 + recalc * 0.35)
 
-    const kMin = Math.floor((flyZ - 0.1) / sheetGap)
-    const kMax = Math.floor((flyZ + fogEnd) / sheetGap)
+    const f = layerFrame(frame), n = this.sheets.length
+    const gap = LAYER_GAP * (cfg.tableSpacing ?? 1)
+    const layers = flightLayers(flyZ, f.fogEnd, gap, cfg.tableDensity ?? 1, SHEET_W)
+    for (const layer of layers) for (const s of layer.sheets) s.sh = this.sheets[(((layer.k + (s.id - layer.k * 4) * SLOT_STEP) % n) + n) % n]
 
-    const visible = []
-    const used = new Set()
-    for (let k = kMin; k <= kMax; k++) {
-      const d = k * sheetGap
-      if (d < flyZ + 0.12 || d > flyZ + fogEnd) continue
-      for (let s = 0; s < spots.length; s++) {
-        const sh = this.sheets[(((k * 4 + s) % POOL_SIZE) + POOL_SIZE) % POOL_SIZE]
-        // Camera-relative: a sheet at flight distance d sits at view z = flyZ - d.
-        const model = mat4Plane(spots[s][0], spots[s][1], flyZ - d, 0, sc, sc, 1)
-        visible.push({sh, model, hueOff: k * 0.33 + s * 0.08, k, s})
-        used.add(sh)
-      }
-    }
-    if (!visible.length) return
-
-    // Pass 1: backing quads and live sparklines, then each sheet's recalc progress strip.
-    const pQuad = this.fly.progQuad
-    this.fly.bindCommon(pQuad, tFrame)
-    if (pQuad.u.uAnim) gl.uniform1f(pQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
-    for (const v of visible) {
-      gl.uniformMatrix4fv(pQuad.u.uModel, false, v.model)
-      gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff))
-      gl.bindVertexArray(v.sh.quads.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.quads.count)
-    }
-    gl.bindVertexArray(this.marker.vao)
-    for (const v of visible) {
-      const prog = 0.5 + 0.5 * Math.sin(this.progressPhase + instanceSeed(v.k, v.s) * TAU)
-      const bar = mat4Plane(-1.7 + prog * 1.6, 1.08, 0.02, 0, Math.max(0.08, prog * 3.2), 0.035, 1)
-      gl.uniformMatrix4fv(pQuad.u.uModel, false, mul4(v.model, bar))
-      gl.uniform1f(pQuad.u.uHue, wrapPhase(frame.hue + v.hueOff + 0.4))
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1)
-    }
-
-    // Pass 2: gridlines and the double totals rule
-    const pLine = this.fly.progLine
-    this.fly.bindCommon(pLine, tFrame)
-    for (const v of visible) {
-      gl.uniformMatrix4fv(pLine.u.uModel, false, v.model)
-      gl.uniform1f(pLine.u.uHue, wrapPhase(frame.hue + v.hueOff))
-      gl.bindVertexArray(v.sh.lines.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.lines.count)
-    }
-
-    // Pass 3: static text (density chooses how many sheets, never which digits)
-    const pGlyph = this.fly.progGlyph
-    this.fly.bindCommon(pGlyph, tFrame)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.atlasTex)
-    gl.uniform1i(pGlyph.u.uAtlas, 0)
-    for (const v of visible) {
-      gl.uniformMatrix4fv(pGlyph.u.uModel, false, v.model)
-      gl.uniform1f(pGlyph.u.uHue, wrapPhase(frame.hue + v.hueOff))
-      gl.bindVertexArray(v.sh.glyphs.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.glyphs.count)
-    }
-
-    // Pass 4: rolling digits on every visible sheet. One small texture upload per frame.
-    for (const sh of used) updateSheetValues(sh, this.recalcPhase, this.vals, sh.row * VALS_W * 4)
+    // One small upload per frame holds every live value on screen.
+    for (const sh of new Set(layers.flatMap(l => l.sheets.map(s => s.sh)))) if (!sh.chart) updateSheetValues(sh, this.recalcPhase, this.vals, sh.row * VALS_W * 4)
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.valsTex)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, VALS_W, POOL_SIZE, gl.RGBA, gl.FLOAT, this.vals)
-    const pDigit = this.fly.progDigit
-    this.fly.bindCommon(pDigit, tFrame)
-    gl.uniform1i(pDigit.u.uAtlas, 0)
-    gl.uniform1i(pDigit.u.uVals, 1)
-    for (const v of visible) {
-      gl.uniformMatrix4fv(pDigit.u.uModel, false, v.model)
-      gl.uniform1f(pDigit.u.uHue, wrapPhase(frame.hue + v.hueOff))
-      gl.uniform1i(pDigit.u.uSheetRow, v.sh.row)
-      gl.bindVertexArray(v.sh.digits.vao)
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, v.sh.digits.count)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas.tex)
+
+    // Common uniforms once per program, then only per-sheet values.
+    for (const p of [progQuad, progLine, progGlyph, progDigit]) fly.bindCommon(p, f)
+    gl.uniform1i(progDigit.u.uAtlas, 0)
+    gl.uniform1i(progDigit.u.uVals, 1)
+    gl.useProgram(progGlyph.p)
+    gl.uniform1i(progGlyph.u.uAtlas, 0)
+    gl.useProgram(progQuad.p)
+    gl.uniform1f(progQuad.u.uAnim, (this.recalcPhase * 1.3) % (4 * Math.PI))
+
+    const drawStart = Math.max(DRAW_END + 1, f.fogEnd * DRAW_START), drawn = []
+    const draw = (prog, vao, model, hue, pen) => {
+      gl.useProgram(prog.p)
+      gl.uniformMatrix4fv(prog.u.uModel, false, model)
+      gl.uniform1f(prog.u.uHue, hue)
+      if (prog.u.uAlphaMul) gl.uniform1f(prog.u.uAlphaMul, 1)
+      if (prog.u.uPen) gl.uniform2f(prog.u.uPen, pen, pen ? DRAW_TIP : 0)
+      gl.bindVertexArray(vao.vao)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
     }
+    for (const {k, sheets} of layers) {
+      gl.useProgram(progLine.p)
+      gl.uniform1f(progLine.u.uLineWidth, f.lineWidth)
+      drawThroughWires(fly, this.wires, k, flyZ, gap, wrapPhase(frame.hue + 0.8), WIRE_INK)
+      for (const s of sheets) {
+        const {sh} = s, hue = wrapPhase(frame.hue + s.id * 0.37)
+        const done = Math.max(0, Math.min(1, (drawStart - s.dist) / (drawStart - DRAW_END)))
+        // 0 switches the pen off (live sheets). Past the end the glow fades instead of freezing.
+        const pen = !sh.chart ? 0 : done < 1 ? Math.max(1e-4, done) : 1 + DRAW_TIP * 6
+        gl.useProgram(progQuad.p)
+        gl.uniform2f(progQuad.u.uPen, 0, 0)
+        veilBehind(gl, progQuad, this.backing, s.model, s.veil + VEIL_EXTRA)
+        draw(progQuad, sh.quads, s.model, hue, pen)
+        if (!sh.chart) {
+          const p = 0.5 + 0.5 * Math.sin(this.progressPhase + hash1(s.id * 1.31 + 0.5) * TAU)
+          draw(progQuad, this.marker, mul4(s.model, mat4Plane(-1.7 + p * 1.6, 1.08, 0.02, 0, Math.max(0.08, p * 3.2), 0.035, 1)), wrapPhase(hue + 0.4), 0)
+        }
+        gl.useProgram(progLine.p)
+        gl.uniform1f(progLine.u.uLineWidth, f.lineWidth * s.scale)   // strokes grow with their sheet
+        draw(progLine, sh.lines, s.model, hue, pen)
+        draw(progGlyph, sh.glyphs, s.model, hue, pen)
+        if (!sh.chart) {
+          gl.useProgram(progDigit.p)
+          gl.uniform1i(progDigit.u.uSheetRow, sh.row)
+          draw(progDigit, sh.digits, s.model, hue, 0)
+        }
+        drawn.push({k, id: s.id, dist: +s.dist.toFixed(3), width: +(s.scale * SHEET_W).toFixed(2), facing: s.facing, sheet: sh.chart || 'live-' + sh.row})
+      }
+    }
+    gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, null)
     gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    this.last = {drawn}
   }
 }

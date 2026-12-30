@@ -1,6 +1,6 @@
 # Psy-CAD
 
-A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a constant speed through a stacked CERN PCB, the inside of a wireframe sounding-rocket module, dense numeric spreadsheets, a gallery of engineering drawings, or a gallery of code editors.
+A browser music visualizer for real CAD engineering data. One world at a time, it flies forward at a steady speed through a stacked CERN PCB, the inside of a wireframe sounding-rocket module, layers of live spreadsheets and charts, layers of engineering drawings and schematics, or layers of code editors. When the music stops, the flight slows to a crawl.
 
 Live at [psy-cad.pages.dev](https://psy-cad.pages.dev). The v3 preview for this branch is [cursor-psy-cad-v3-96a7.psy-cad.pages.dev](https://cursor-psy-cad-v3-96a7.psy-cad.pages.dev).
 
@@ -16,16 +16,23 @@ The app opens on the CERN WREN-V PCB. The other worlds are in the CAD type pill,
    - Interior parts part radially as the camera approaches and close again behind it. Each part knows its own minimum radius about the axis. Parts beside the axis slide outward along their centroid direction by exactly what they lack. Parts that span the axis, such as bulkhead plates and the central stack, open like an iris. The outer shell stays in place. Anything still crossing the corridor right at the lens fades instead of clipping.
    - Neighbouring modules sit at gently alternating angles and all roll very slowly, driven by time only. Music never moves the geometry or the camera. Beat glints light whole parts.
    - The shell and rings are drawn a little brighter than the interior, which keeps the tunnel crisp.
+   - Arcs and circles are smooth: at load, `src/worlds/curves.js` fits the baked points with circular arcs and adds steps where the camera comes close. Distant modules use a lighter copy.
    - Knobs: module spacing, corridor width, edge density, explode (parting strength; 0.55 exactly clears the corridor), roll.
    - `?world=mech-fenrir` (or `mech`, `fenrir`, `rocket`) opens it directly.
-3. **Tables** — procedural spreadsheet sheets with a runtime SDF glyph atlas. Sheets face the camera, four on screen at once. Column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column (live columns roll as they change), and `TREND` holds live sparklines. A progress strip shows the recalc.
-4. **Drawing** — a gallery of 12 engineering drawing sheets that a pen plotter draws as you approach: border and title block, outlines, hatching, then dimensions.
-   - The views, sections and sizes come from the real FENRIR edges in `mech-fenrir.bin` (`src/worlds/drafting.js`). Millimetres assume the 356 mm REXUS fuselage diameter. The assembly section leaves out the shell, and a part without a clean cut gets no section. Part titles are descriptive names. Tolerances and GD&T values are illustrative, so do not manufacture from these sheets.
-   - Knobs: sheet spacing, plotter pace. `?world=mech-drawing` (or `drawing`, `blueprint`, `cad-drawing`).
-5. **Code** — a gallery of editor panes that type and scroll by themselves: Psy-CAD's own JS and GLSL, plus C firmware for a rocket flight computer, a git diff, and build and test output written for this world (`src/worlds/code-content.js`).
-   - Knobs: pane spacing, typing speed. `?world=code` (or `editor`, `ide`).
+3. **Spreadsheets** — layers of live spreadsheets and chart sheets at many depths.
+   - Live sheets: column B and `CALC` recalculate with rolling GPU digits, `FX = B + CALC` per row, the totals row is the real sum of each column, and `TREND` holds live sparklines.
+   - Chart sheets (`src/worlds/charts.js`) draw themselves as they come closer: columns, trend lines, scatter with regression, gauges, pivot table, candlesticks, cost bridge with a share ring, a formula dependency diagram, and a surface plot and a column matrix that stand out of the page in 3D. All data is synthetic.
+   - Knobs: layer spacing, sheet density, recalc speed. `?world=spreadsheets` (the old `?world=tables` still works).
+4. **Drawing** — layers of 21 engineering sheets that a pen plotter draws as you approach: 12 part drawings, 5 PCB schematics and 4 electrical diagrams.
+   - The part views, sections and sizes come from the real FENRIR edges in `mech-fenrir.bin` (`src/worlds/drafting.js`). Millimetres assume the 356 mm REXUS fuselage diameter. The assembly section leaves out the shell, and a part without a clean cut gets no section. Part titles are descriptive names. Tolerances and GD&T values are illustrative, so do not manufacture from these sheets.
+   - The circuits (`src/worlds/schematics.js`) are a power tree, flight computer, sensor front end, memory bus and motor drive, plus a single-line diagram, wire harness, ladder logic and panel wiring. They are original and illustrative, not FENRIR's electronics, and not meant to be built.
+   - Knobs: layer spacing, sheet density, plotter pace. `?world=mech-drawing` (or `drawing`, `blueprint`, `cad-drawing`).
+5. **Code** — layers of editor panes that type and scroll by themselves: Psy-CAD's own JS and GLSL, plus C firmware for a rocket flight computer, a git diff, and build and test output written for this world (`src/worlds/code-content.js`).
+   - Knobs: layer spacing, typing speed. `?world=code` (or `editor`, `ide`).
 
-Flight speed, sway, roll, spacing, and field of view do not follow the music. Glow, colour, and brightness do. In the default Mood style, pulses stay beat-locked under the pulse cap.
+Spreadsheets, Drawing and Code share `src/worlds/layers.js`: one to four sheets per layer, of different sizes, facing the camera or standing along the path as walls and floors. A thin veil behind each sheet dims what lies further back, and wires run through all layers like the PCB's vias. The camera flies between and through them.
+
+Flight speed, sway, roll, spacing, and field of view do not follow the beat or the loudness. The one link to the sound is the idle crawl (`src/flight.js`): after 2 s of silence the flight eases down to *Idle speed* (default 10% of the flight speed), and it eases back when music returns. Glow, colour, and brightness do. In the default Mood style, pulses stay beat-locked under the pulse cap.
 
 ## Music and mood
 
@@ -37,7 +44,7 @@ The audio worklet handles onsets and tempo. Once per frame a 4096-point analyser
 
 The *Mood* theme (the default) uses the engine. The other themes are fixed palettes, and their trails and fringe use the palette's own colours.
 
-To test the feature maths without a browser, run `node tools/test-features.mjs` (a few minutes), or `node tools/test-club.mjs` for the Club style alone (a few seconds). It uses an original synth loop from `tools/test-synth.mjs`.
+To test the feature maths without a browser, run `node tools/test-features.mjs` (a few minutes), `node tools/test-club.mjs` for the Club style alone, or `node tools/test-flight.mjs` for the idle crawl and curve smoothing (a few seconds each). It uses an original synth loop from `tools/test-synth.mjs`.
 
 ### Club style
 
@@ -55,7 +62,7 @@ With a fixed theme, the theme's own colours are the bright state. The background
 
 ## Controls
 
-- Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Tables, Drawing, Code), Theme, Fullscreen.
+- Dock: Sound (Off / Mic / Tab), CAD type (PCB, Mechanical, Spreadsheets, Drawing, Code), Theme, Fullscreen.
 - Keyboard: `F` fullscreen · `H` hide UI · `P` dev panel · `M` mic · `T` tab audio · `I` sound off · `1` to `5` select a world · `N` / `B` next model · `Esc` closes the panel.
 
 ## Dev panel
@@ -66,22 +73,23 @@ The top of the panel shows the source, BPM, frame rate, and a live mood readout:
 
 With `?dev=1` (not with `P` alone) the panel also has a **Capture** card for beat-tracking reports. *Record input* records the live tab, mic or file audio, and stopping saves it as a WAV. *Export beat JSON* saves the tracker's state for the same span: time, BPM shown, coast, section, wash, lock and kick times. Both files are made in the browser and nothing is uploaded.
 
-- **Vis type**: PCB (with layer toggles), Mechanical, Tables, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
+- **Vis type**: PCB (with layer toggles), Mechanical, Spreadsheets, Drawing, and Code. The active world is expanded. *Via tunnels* sets via brightness on a perceptual curve: 0 is Off and the default is 0.40.
 - **Music reactivity**
   - *Style*: Mood or Club, Club wash depth, drop strobe.
   - *Response*: audio gain, music brightness, music glow, band react, beat halo, pulse cap, onset sensitivity, tempo prior.
   - *Mood*: mood colours (how far music moves the palette), mood range (84° = the indigo-to-pink arc, up to the full 360° wheel), mood speed, idle drift, colour phase.
 - **General**
-  - *Flight*: speed, field of view, fog, sway, roll.
+  - *Flight*: speed, idle speed (0 = stop, 100% = no slowdown), idle ease (seconds), field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
 
-Saved settings and presets are migrated when they load (config v10):
+Saved settings and presets are migrated when they load (config v11):
 
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
 - A changed *Intensity* is folded into exposure.
 - The old Neon default becomes Mood.
 - The old *Via tunnels* default (1.0, width only) becomes the new 0.40 brightness default. Other values are scaled by 0.4.
-- The Tables cursor-speed knob is gone, along with the cursor.
+- Tables is now called Spreadsheets. Saved settings, presets and links with the old name still work.
+- The old Tables cursor-speed knob is gone, along with the cursor.
 - The retired Voron and NeoRacer models (`mech-voron`, `mech-neoracer`, also in `?world=` and `?sample=`) open the FENRIR world. The old lane width, turntable and explode values reset once, because those knobs now mean corridor width, roll and parting strength.
 - Keys with no new home are dropped.
 
@@ -103,6 +111,12 @@ node tools/inspect.mjs --audio synthetic:bpm=128,key=A,mode=minor,energy=0.9,str
 # The same arrangement in the Club style; 16 s at 128 BPM shows every section
 node tools/inspect.mjs --param reactivityStyle=club --audio synthetic:bpm=128,key=A,mode=minor,energy=0.85,structure=club --seconds 16 --fps 1
 
+# Music, silence, music: shows the idle crawl
+node tools/inspect.mjs --audio synthetic:bpm=124,key=A,mode=minor,energy=0.8,structure=pause --seconds 27 --fps 0.4
+
+# Fine detail at full resolution
+node tools/inspect.mjs --world mechanical --size 1920x1080 --crop 800x520+1110+0
+
 # Two sounds on the same flight, side by side
 node tools/inspect.mjs --compare synthetic:bpm=92,key=A,mode=minor,energy=0.2 synthetic:bpm=128,key=C,mode=major,energy=0.9
 
@@ -114,7 +128,7 @@ Other options: `--seconds` (6), `--fps` (2), `--size` (1280x720), `--out` (`shot
 
 - **Contact sheet** (`contact-sheet.png`, or `compare.png`): each tile shows the time, detected key, mood hue, beat, kick, halo and mean luma. In Club style it shows the detected section, palette pair, wash, strobe and kick tempo instead. The section next to the time is what the synth is really playing, so the two can be compared.
 - **`metrics.json`**: the same values per frame, plus a hue histogram, valence, arousal, loudness, camera position and any errors. Club runs add `club` (section, pair, wash, strobe, gain, haze, bpm); the page exposes the same data as `window.__psyCadInspect.read()`. All hues are OKLCH degrees. `fps` is offline render throughput, not the live frame rate, and is the only field that varies between runs.
-- **Compare mode** also writes per-frame deltas and `flightMusicIndependent`, which is true only if position, look direction, bank and field of view match exactly at every 60 Hz step.
+- **Camera check**: every run replays the flight and fails if speed changes in any way the idle crawl cannot explain, such as a push on a beat. **Compare mode** also writes per-frame deltas and `flightMusicIndependent`, which is true only if sway, look direction, bank and field of view match exactly at every 60 Hz step, and forward distance differs only through the crawl.
 - **Exit code**: 1 for WebGL errors, uncaught page errors or a camera that reacts to music; 2 for bad options.
 
 Key detection needs several seconds of music, so use `--seconds 12` or more to judge key and mode. The tool needs Google Chrome (or Playwright's Chromium) and `npm ci` in `tools/`. Its page hook, `src/inspect.js`, is created only with `?capture=1`.
@@ -132,9 +146,10 @@ Regenerate binaries:
 
 ```bash
 node tools/bake-wren.mjs /path/to/vme-wren.kicad_pcb public/data/wren-v.bin
-/path/to/python tools/bake-mech.py "/path/to/REXUS FENRIR Experiment Assembly V31.step" public/data/mech-fenrir.bin --axis z
+/path/to/python tools/bake-mech.py "/path/to/REXUS FENRIR Experiment Assembly V31.step" public/data/mech-fenrir.bin \
+  --axis z --linear 0.05 --angular 0.20 --arc-step 0.40 --max-segs 220000
 ```
 
 `tools/package.json` still lists the old `@tracespace/*` and `jsroot` packages from v2. Nothing uses them any more. They stay only so the lockfile and `npm ci` keep working.
 
-`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. `--axis x|y|z` rotates the assembly so that axis becomes Z, the flight axis. FENRIR uses `--axis z`. The baker also works with OCP 8.0. The shipped `mech-fenrir.bin` is `MCH4`. The runtime still reads older `MCH3` files and rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.
+`tools/bake-mech.py` needs OpenCascade via [CadQuery](https://github.com/CadQuery/cadquery) (`OCP`). It writes `MCH4`: whole edges sorted by importance, a part id per segment (one per assembly instance), and an edge-start flag. Small screw-hole circles are capped to a share of the budget. `--axis x|y|z` rotates the assembly so that axis becomes Z, the flight axis. FENRIR uses `--axis z`. `--linear` (mm) and `--angular` (rad) set how closely curves are followed, `--arc-step` caps the angle per segment on arcs, and `--max-segs` limits the file. The shipped file was baked with older, coarser settings; these defaults have not been run on the STEP file yet. `python3 tools/test-bake.py` checks the sampling and packing without OpenCascade. The baker also works with OCP 8.0. The shipped `mech-fenrir.bin` is `MCH4`. The runtime still reads older `MCH3` files and rebuilds parts and edges for them when it loads them. Provenance and licences are in `samples/SAMPLES.md`.

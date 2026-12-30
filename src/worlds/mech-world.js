@@ -38,6 +38,7 @@ const ALT_ANGLE = 0.26          // alternating axial offset between neighbouring
 const BREATHE_SECONDS = 19      // slow axial breathing of the explode spread
 const PART_FULL = 0.55          // Explode value that exactly clears the corridor
 const ALPHA = 0.6               // base line alpha inside the tunnel (dense, additive)
+const NEAR_DIST = 4.2           // modules closer than this draw the finely stepped curves
 const smooth = (a, b, x) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
@@ -51,6 +52,14 @@ function modelRoll(out, tx, ty, tz, a, k = 1) {
   out[8] = 0;  out[9] = 0;  out[10] = k; out[11] = 0
   out[12] = tx; out[13] = ty; out[14] = tz; out[15] = 1
   return out
+}
+
+/** Segments of `ends` that hold the same whole edges as this share of the near mesh. */
+function edgePrefix(nearEnds, ends, share) {
+  const want = nearEnds[nearEnds.length - 1] * share
+  let lo = 0, hi = nearEnds.length - 1
+  while (lo < hi) { const m = (lo + hi) >> 1; if (nearEnds[m] >= want) hi = m; else lo = m + 1 }
+  return ends[lo]
 }
 
 export class MechFlyWorld {
@@ -72,12 +81,16 @@ export class MechFlyWorld {
     onStatus && onStatus('LOADING ' + this.spec.name.toUpperCase() + ' EDGES')
     const raw = await fetchPsyz(this.spec.file)
     const parsed = parseMech(raw)
-    this.vao = this.fly.createLineVAO(parsed.lines, parsed.explode, parsed.partData)
+    // Same edges in the same order, at two curve resolutions.
+    const upload = m => ({...this.fly.createLineVAO(m.lines, m.explode, m.partData), ends: m.ends})
+    this.near = upload(parsed.near)
+    this.far = upload(parsed.far)
     this.length = parsed.length                   // model units along the axis
     this.radius = Math.max(0.3, parsed.radiusXY)  // model units about the axis
     const st = parsed.stats
     this.stats = {
       segments: parsed.n,
+      farSegments: parsed.far.n,
       baked: st.sourceSegs,
       format: st.format,
       edges: st.keptChains,
@@ -115,7 +128,6 @@ export class MechFlyWorld {
     const ahead = fogEnd + lenW * 0.5
     const kMin = Math.floor((flyZ - behind) / zStep)
     const kMax = Math.ceil((flyZ + ahead) / zStep)
-    const n = this.vao.count
 
     // Parting in model units. It opens over ~1.3 module lengths ahead and closes within
     // ~0.6 behind; Explode 0.55 clears the corridor exactly, more opens it wider.
@@ -138,7 +150,7 @@ export class MechFlyWorld {
     gl.uniform1f(u.uPartR, partR)
     gl.uniform1f(u.uPartShell, this.radius)
     gl.uniform2f(u.uPartReach, reachAhead, reachBehind)
-    gl.bindVertexArray(this.vao.vao)
+    gl.uniform1f(u.uSoftJoin, 1)
     const drawn = []
     for (let k = kMin; k <= kMax; k++) {
       const dist = k * zStep - flyZ          // flight distance from the camera to the module centre
@@ -155,7 +167,9 @@ export class MechFlyWorld {
       gl.uniform1f(u.uHue, wrapPhase(frame.hue + k * 0.17))
       // LOD: the parser orders whole edges by importance, so a prefix stays clean.
       const lod = 1 - 0.55 * smooth(lenW * 1.2, fogEnd * 0.95, dist)
-      const count = Math.max(1, Math.floor(n * density * lod))
+      const mesh = dist < NEAR_DIST ? this.near : this.far
+      const count = edgePrefix(this.near.ends, mesh.ends, density * lod)
+      gl.bindVertexArray(mesh.vao)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count)
       drawn.push({k, dist: +dist.toFixed(3), count})
     }

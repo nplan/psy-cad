@@ -2,7 +2,7 @@
 """Bake a STEP assembly into a compact Psy-CAD mechanical edge file (MCH4).
 
 Extracts exact B-rep topological edges (lines, circles, arcs, splines) with
-OpenCascade, tessellates each curve by tangential deflection, and writes whole
+OpenCascade, tessellates each curve adaptively (see below), and writes whole
 edges (polylines) with a part id per assembly instance. Mesh triangle edges are
 never used.
 
@@ -20,13 +20,25 @@ What v4 changes compared with the MCH3 baker:
   * The PSYZ payload is zlib-wrapped, matching the shipped assets. The viewer
     accepts zlib and raw deflate either way.
 
+Curve sampling is adaptive per edge:
+  * Circles and arcs are stepped evenly by radius: a chord error of LINEAR_DEFL on large
+    rings, and never more than ARC_MAX_STEP per step on small ones. Every arc gets a
+    midpoint, however short, so its curvature is always in the file.
+  * Splines and ellipses use tangential deflection (ANGULAR_DEFL, LINEAR_DEFL), so points
+    gather where the curve bends and long gentle curves stay cheap.
+  * There is no fixed cap per edge. MAX_PTS only guards against runaway helices.
+The viewer rebuilds the arc between baked points (src/worlds/curves.js), so the file does
+not need display-density points.
+
 The viewer (src/worlds/mech-parse.js) still reads legacy MCH3 files.
 
 Usage:
-  python3 tools/bake-mech.py INPUT.step public/data/mech-name.bin
+  python3 tools/bake-mech.py INPUT.step public/data/mech-name.bin [--axis x|y|z]
+      [--linear MM] [--angular RAD] [--arc-step RAD] [--max-segs N]
 Requires OpenCascade via CadQuery's OCP package for reading STEP. The packing,
 ranking and writing helpers below do not, so they can be tested without it.
 """
+import argparse
 import math
 import struct
 import sys
@@ -34,11 +46,13 @@ import time
 import zlib
 from pathlib import Path
 
-LINEAR_DEFL = 0.42      # mm chord error
-ANGULAR_DEFL = 0.40     # radians
-MIN_STEP_MM = 0.22      # tessellation steps shorter than this are merged forward
-MAX_PTS = 18            # points per curved edge
-MAX_SEGS = 130000       # segment budget for the whole file
+LINEAR_DEFL = 0.05      # mm chord error
+ANGULAR_DEFL = 0.20     # radians between tangents on splines and ellipses
+ARC_MAX_STEP = 0.40     # radians per step on circles and arcs (16 sides on a full circle)
+ARC_MIN_STEP = 0.03     # radians per step on the largest rings (about 210 sides)
+MIN_STEP_MM = 0.05      # tessellation steps shorter than this are merged forward
+MAX_PTS = 600           # safety limit per edge (threads, springs), not a quality setting
+MAX_SEGS = 220000       # segment budget for the whole file
 SMALL_CIRCLE_SHARE = 0.12
 MAX_PARTS = 65535
 ROLE_WEIGHT = {0: 1.0, 1: 1.1, 2: 0.9, 3: 0.3, 4: 0.75}
@@ -105,29 +119,33 @@ def edge_polyline(edge, O):
         return None
     try:
         curve = O["BRepAdaptor_Curve"](edge)
-        td = O["GCPnts_TangentialDeflection"](curve, ANGULAR_DEFL, LINEAR_DEFL)
-        n = td.NbPoints()
+        ctype = curve.GetType()
+        u0, u1 = curve.FirstParameter(), curve.LastParameter()
+        if ctype == O["GeomAbs_Line"]:
+            role, params = 0, [u0, u1]
+        elif ctype == O["GeomAbs_Circle"]:
+            radius = curve.Circle().Radius()
+            role = 3 if radius < 3.2 else 4 if radius < 14.0 else 1
+            n = arc_steps(radius, abs(u1 - u0))     # a circle's parameter is its angle
+            params = [u0 + (u1 - u0) * i / n for i in range(n + 1)]
+        else:
+            role = 2
+            td = O["GCPnts_TangentialDeflection"](curve, ANGULAR_DEFL, LINEAR_DEFL)
+            params = thin([td.Parameter(i) for i in range(1, td.NbPoints() + 1)], MAX_PTS)
+            if len(params) == 2:
+                params.insert(1, (u0 + u1) * 0.5)   # keep some curvature in short curves
+        raw = []
+        for u in params:
+            p = curve.Value(u)
+            raw.append((p.X(), p.Y(), p.Z()))
     except Exception:
         return None
-    if n < 2:
+    if len(raw) < 2:
         return None
-    ctype = curve.GetType()
-    if ctype == O["GeomAbs_Circle"]:
-        radius = curve.Circle().Radius()
-        role = 3 if radius < 3.2 else 4 if radius < 14.0 else 1
-    elif ctype == O["GeomAbs_Line"]:
-        role = 0
-    else:
-        role = 2
-    raw = []
-    if n > MAX_PTS:
-        idxs = [1 + round(k * (n - 1) / (MAX_PTS - 1)) for k in range(MAX_PTS)]
-    else:
-        idxs = range(1, n + 1)
-    for i in idxs:
-        p = td.Value(i)
-        raw.append((p.X(), p.Y(), p.Z()))
-    pts = merge_short_steps(raw, MIN_STEP_MM)
+    # Arcs are already evenly stepped; merging would only make them uneven.
+    pts = raw if role in (1, 3, 4) else merge_short_steps(raw, MIN_STEP_MM)
+    if len(pts) == 2 and math.dist(pts[0], pts[1]) < 1e-9:
+        return None
     return (pts, role) if len(pts) >= 2 else None
 
 
@@ -224,6 +242,20 @@ def collect_instances(shape_tool, O):
 # ---------------------------------------------------------------------------------------
 #  Pure helpers (no OpenCascade needed; covered by the local tests)
 # ---------------------------------------------------------------------------------------
+def arc_steps(radius, sweep):
+    """Even steps for an arc: chord error LINEAR_DEFL, within the step limits, at least 2."""
+    step = math.sqrt(8.0 * LINEAR_DEFL / max(radius, 1e-9))
+    step = max(ARC_MIN_STEP, min(ARC_MAX_STEP, step))
+    return min(MAX_PTS - 1, max(2, math.ceil(sweep / step - 1e-6)))
+
+
+def thin(items, limit):
+    """At most `limit` items, evenly picked, always with both ends."""
+    if len(items) <= limit:
+        return list(items)
+    return [items[round(k * (len(items) - 1) / (limit - 1))] for k in range(limit)]
+
+
 def merge_short_steps(pts, min_step):
     """Drop interior points closer than min_step to the last kept point.
 
@@ -292,8 +324,9 @@ def orient_and_scale(edges, force_z_axis=None):
     return edges
 
 
-def rank_and_cap(edges, max_segs=MAX_SEGS, small_share=SMALL_CIRCLE_SHARE):
+def rank_and_cap(edges, max_segs=None, small_share=SMALL_CIRCLE_SHARE):
     """Sort whole edges by importance and keep as many as fit the segment budget."""
+    max_segs = max_segs or MAX_SEGS
     for e in edges:
         e["len"] = edge_length(e["pts"])
         e["score"] = e["len"] * ROLE_WEIGHT.get(e["role"], 0.8)
@@ -376,17 +409,19 @@ def bake_edges(edges, dst, force_z_axis=None):
 
 
 def main():
-    if len(sys.argv) < 3:
-        print("usage: bake-mech.py INPUT.step OUTPUT.bin", file=sys.stderr)
-        sys.exit(2)
-    args = sys.argv[1:]
-    force_z = None
-    if "--axis" in args:
-        idx = args.index("--axis")
-        ax_map = {"x": 0, "y": 1, "z": 2}
-        force_z = ax_map[args[idx + 1].lower()]
-        args = args[:idx] + args[idx + 2:]
-    src, dst = Path(args[0]), Path(args[1])
+    global LINEAR_DEFL, ANGULAR_DEFL, ARC_MAX_STEP, MAX_SEGS
+    ap = argparse.ArgumentParser(description="Bake a STEP assembly into a Psy-CAD edge file (MCH4).")
+    ap.add_argument("src", type=Path)
+    ap.add_argument("dst", type=Path)
+    ap.add_argument("--axis", choices=["x", "y", "z"], help="assembly axis that becomes the flight axis")
+    ap.add_argument("--linear", type=float, default=LINEAR_DEFL, help="chord error in mm (default %(default)s)")
+    ap.add_argument("--angular", type=float, default=ANGULAR_DEFL, help="spline tangent step in rad (default %(default)s)")
+    ap.add_argument("--arc-step", type=float, default=ARC_MAX_STEP, help="largest circle step in rad (default %(default)s)")
+    ap.add_argument("--max-segs", type=int, default=MAX_SEGS, help="segment budget (default %(default)s)")
+    a = ap.parse_args()
+    LINEAR_DEFL, ANGULAR_DEFL, ARC_MAX_STEP, MAX_SEGS = a.linear, a.angular, a.arc_step, a.max_segs
+    force_z = "xyz".index(a.axis) if a.axis else None
+    src, dst = a.src, a.dst
     t0 = time.time()
     O = _ocp()
     print(f"Reading {src} ({src.stat().st_size/1e6:.1f} MB)")

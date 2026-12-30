@@ -1,6 +1,6 @@
 // =====================================================================================
 //  MECH PARSE — turns a baked mechanical edge file into draw-ready, LOD-ordered lines.
-//  No imports, so node can test it directly against public/data/*.bin.
+//  Pure maths (curves.js is its only import), so node can test it against public/data/*.bin.
 //
 //  Formats (inside the PSYZ container, already inflated):
 //    MCH3  legacy segment soup: 'MCH3' u32 n, 6f bounds, n × (6×u16 xyz0 xyz1, u8 role)
@@ -15,7 +15,16 @@
 //  silhouette first, then structure, then a capped share of small hole circles.
 //  Each segment carries its part's explode vector and a per-part seed, so glints
 //  and the explode cycle move whole parts instead of scattered single edges.
+//
+//  MCH4 curves are smoothed on load (curves.js), then packed twice with the same edge order:
+//  `near` with fine steps, and `far` with only the points a distant module can show.
 // =====================================================================================
+import {smoothPart, simplify} from './curves.js'
+
+// Chord error in model units (the 356 mm fuselage is 2.15 units, so 0.001 is 0.17 mm).
+const TOL_NEAR = 0.0003
+const TOL_FAR = 0.0014
+const TOL_MATCH = 0.0004          // how closely an arc's ends must sit on a known circle
 
 // Edge roles written by the baker: 0 line, 1 large circle, 2 spline/other curve,
 // 3 small circle (holes, screw heads; radius < 3.2 mm), 4 medium circle.
@@ -182,7 +191,7 @@ function rebuildTopology(d) {
  * polylines, centred like parseMech(). MCH4 only (it carries real part ids and edge starts).
  * Returns {parts: Map(id -> {id, edges: [{role, pts: [[x, y, z], ...]}]}), span: [x, y, z]}.
  */
-export function extractParts(buffer) {
+export function extractParts(buffer, {smooth = true} = {}) {
   const d = decode(buffer)
   if (d.tag !== 'MCH4') throw new Error('Part extraction needs an MCH4 file')
   const {n, bounds, q, role, part, chainStart} = d
@@ -199,6 +208,7 @@ export function extractParts(buffer) {
     }
     edge.pts.push(at(i, 3))
   }
+  if (smooth) for (const p of parts.values()) p.edges = smoothPart(p.edges, TOL_NEAR, TOL_MATCH)
   return {parts, span}
 }
 
@@ -213,22 +223,49 @@ function chainsFromFlags(d) {
   return chains
 }
 
+/** Smooth the curves of decoded MCH4 data: same edges in the same order, finer segments. */
+function refine(d, P) {
+  const edges = [], byPart = new Map()
+  for (const ch of chainsFromFlags(d)) {
+    const e = {role: d.role[ch[0]], part: d.part[ch[0]], pts: [[P[ch[0] * 6], P[ch[0] * 6 + 1], P[ch[0] * 6 + 2]]]}
+    for (const s of ch) e.pts.push([P[s * 6 + 3], P[s * 6 + 4], P[s * 6 + 5]])
+    if (!byPart.has(e.part)) byPart.set(e.part, [])
+    byPart.get(e.part).push(edges.length)
+    edges.push(e)
+  }
+  for (const ids of byPart.values()) smoothPart(ids.map(i => edges[i]), TOL_NEAR, TOL_MATCH).forEach((e, j) => { edges[ids[j]] = e })
+  const n = edges.reduce((a, e) => a + e.pts.length - 1, 0)
+  const out = {n, P: new Float32Array(n * 6), role: new Uint8Array(n), part: new Int32Array(n), chainStart: new Uint8Array(n)}
+  let w = 0
+  for (const e of edges) for (let i = 1; i < e.pts.length; i++, w++) {
+    out.P.set(e.pts[i - 1], w * 6)
+    out.P.set(e.pts[i], w * 6 + 3)
+    out.role[w] = e.role; out.part[w] = e.part; out.chainStart[w] = i === 1 ? 1 : 0
+  }
+  return out
+}
+
 /**
  * @param {ArrayBuffer} buffer inflated MCH3/MCH4 payload
  * @param {{budget?: number}} opts
  */
-export function parseMech(buffer, {budget = 48000} = {}) {
+export function parseMech(buffer, {budget = 150000} = {}) {
   const d = decode(buffer)
-  const {n, bounds, q, role} = d
+  const {bounds, q} = d, sourceSegs = d.n
+  let {n, role} = d
   const span = [Math.max(1e-6, bounds[3] - bounds[0]), Math.max(1e-6, bounds[4] - bounds[1]), Math.max(1e-6, bounds[5] - bounds[2])]
   const center = [(bounds[0] + bounds[3]) * 0.5, (bounds[1] + bounds[4]) * 0.5, (bounds[2] + bounds[5]) * 0.5]
   // Decoded, centred world positions
-  const P = new Float32Array(n * 6)
+  let P = new Float32Array(n * 6)
   for (let i = 0; i < n; i++) {
     for (let k = 0; k < 6; k++) {
       const ax = k % 3
       P[i * 6 + k] = bounds[ax] + (q[i * 6 + k] / 65535) * span[ax] - center[ax]
     }
+  }
+  if (d.tag === 'MCH4') {
+    const r = refine(d, P)
+    n = d.n = r.n; P = r.P; role = d.role = r.role; d.part = r.part; d.chainStart = r.chainStart
   }
   const segLen = new Float32Array(n)
   for (let i = 0; i < n; i++) {
@@ -364,28 +401,19 @@ export function parseMech(buffer, {budget = 48000} = {}) {
 
   // ---- Pack: 10 floats per segment for the line VAO + 3 floats explode vector
   //      + 3 floats radial part data (min radius, wall share, fallback angle) ----
-  const lines = new Float32Array(used * 10)
-  const explode = new Float32Array(used * 3)
-  const partData = new Float32Array(used * 3)
-  let w = 0
-  const hero = used * 0.2
-  let radiusXZ = 0
   let wallSegs = 0
-  for (const it of kept) {
-    for (const s of it.ch) {
-      const r = role[s]
-      const k = w * 10
-      for (let c = 0; c < 6; c++) lines[k + c] = P[s * 6 + c]
-      const boost = w < hero ? 1.25 : 1.0   // the silhouette prefix reads a touch stronger
-      lines[k + 6] = (ROLE_W[r] ?? 0.0024) * boost
-      lines[k + 7] = (ROLE_A[r] ?? 0.4) * boost
-      lines[k + 8] = r
-      lines[k + 9] = partSeed(pid[s])
-      const p = pid[s] * 4
-      explode[w * 3] = pc[p]; explode[w * 3 + 1] = pc[p + 1]; explode[w * 3 + 2] = pc[p + 2]
+  const hero = used * 0.2
+  const point = (s, o) => [P[s * 6 + o], P[s * 6 + o + 1], P[s * 6 + o + 2]]
+  const pack = polys => {
+    const count = polys.reduce((a, p) => a + p.pts.length - 1, 0)
+    const lines = new Float32Array(count * 10), explode = new Float32Array(count * 3), partData = new Float32Array(count * 3)
+    const ends = new Uint32Array(polys.length)   // segments used up to and including each edge
+    let w = 0
+    polys.forEach((poly, j) => {
+      const {r, id, boost} = poly
+      const p = id * 4
       // A part that reaches the axis with its centroid near the axis spans it (bulkhead
       // plate, central stack): it opens like an iris instead of sliding sideways.
-      const id = pid[s]
       const rMin = rMinPart[id], rMax = Math.max(1e-6, rMaxPart[id])
       const cr = Math.hypot(pc[p], pc[p + 1])
       const reaches = 1 - smooth01(0.04 * radiusXY, 0.12 * radiusXY, rMin)
@@ -393,24 +421,46 @@ export function parseMech(buffer, {budget = 48000} = {}) {
       // Depth cue by radius: the shell and rings that frame the tunnel read strongest,
       // interior parts (which part around the camera) a little softer so the view stays crisp.
       const shell = smooth01(0.55 * radiusXY, 0.9 * radiusXY, rMin)
-      lines[k + 7] *= 0.72 + 0.5 * shell + (r === 1 ? 0.12 : 0)
-      partData[w * 3] = rMin
-      partData[w * 3 + 1] = wall
-      partData[w * 3 + 2] = partSeed(id) * Math.PI * 2
-      if (wall > 0.5) wallSegs++
-      radiusXZ = Math.max(radiusXZ, Math.hypot(P[s * 6], P[s * 6 + 2]), Math.hypot(P[s * 6 + 3], P[s * 6 + 5]))
-      w++
-    }
+      const alpha = (ROLE_A[r] ?? 0.4) * boost * (0.72 + 0.5 * shell + (r === 1 ? 0.12 : 0))
+      for (let i = 1; i < poly.pts.length; i++, w++) {
+        const k = w * 10
+        lines.set(poly.pts[i - 1], k)
+        lines.set(poly.pts[i], k + 3)
+        lines[k + 6] = (ROLE_W[r] ?? 0.0024) * boost
+        lines[k + 7] = alpha
+        lines[k + 8] = r
+        lines[k + 9] = partSeed(id)
+        explode[w * 3] = pc[p]; explode[w * 3 + 1] = pc[p + 1]; explode[w * 3 + 2] = pc[p + 2]
+        partData[w * 3] = rMin
+        partData[w * 3 + 1] = wall
+        partData[w * 3 + 2] = partSeed(id) * Math.PI * 2
+        if (wall > 0.5) wallSegs++
+      }
+      ends[j] = w
+    })
+    return {lines, explode, partData, n: count, ends}
   }
+  const polys = []
+  let w = 0
+  for (const it of kept) {
+    const boost = w < hero ? 1.25 : 1.0   // the silhouette prefix reads a touch stronger
+    // Rebuilt MCH3 chains can run either way, so their segments stay separate.
+    if (d.tag === 'MCH4') polys.push({r: it.r, id: pid[it.ch[0]], boost, pts: [point(it.ch[0], 0), ...it.ch.map(s => point(s, 3))]})
+    else for (const s of it.ch) polys.push({r: role[s], id: pid[s], boost, pts: [point(s, 0), point(s, 3)]})
+    w += it.ch.length
+  }
+  const near = pack(polys)
+  const nearWall = wallSegs
+  const far = d.tag === 'MCH4' ? pack(polys.map(p => (p.r === 0 ? p : {...p, pts: simplify(p.pts, TOL_FAR)}))) : near
   const keptParts = new Set()
   for (const it of kept) keptParts.add(pid[it.ch[0]])
   return {
-    lines, explode, partData, n: used,
-    bounds, length: Math.max(0.8, span[2]), height: span[1], radiusXZ, radiusXY,
+    near, far, n: near.n,
+    bounds, length: Math.max(0.8, span[2]), height: span[1], radiusXY,
     stats: {
-      format: d.tag, sourceSegs: n, chains: chains.length, keptChains: kept.length,
+      format: d.tag, sourceSegs, chains: chains.length, keptChains: kept.length,
       parts: keptParts.size, fusedBlocks: fusedSplit, pseudoParts, smallCircleSegs: smallUsed,
-      wallSegs,
+      wallSegs: nearWall,
     },
   }
 }

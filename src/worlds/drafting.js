@@ -29,26 +29,47 @@ const PEN = {
   center: {w: 0.26, a: 0.5, role: 3},
   frame: {w: 0.7, a: 0.85, role: 3},
   grid: {w: 0.32, a: 0.6, role: 5},
+  // Schematics and wiring diagrams (schematics.js)
+  wire: {w: 0.34, a: 0.85, role: 1},
+  bus: {w: 1.0, a: 0.8, role: 0},
+  node: {w: 0.8, a: 1, role: 3},
 }
 const SCALES = [10, 5, 4, 3, 2.5, 2, 1.5, 1, 1 / 1.5, 1 / 2, 1 / 2.5, 1 / 3, 1 / 4, 1 / 5, 1 / 10]
 const scaleName = s => (s >= 1 ? `${+s.toFixed(1)}:1` : `1:${+(1 / s).toFixed(1)}`)
 const fitScale = (w, h, maxW, maxH) => SCALES.find(s => w * s <= maxW && h * s <= maxH) || Math.min(maxW / w, maxH / h)
 
-/** Parts worth a sheet of their own. `n` is the viewing axis of the front view. */
+/**
+ * Parts worth a sheet of their own. A part is found by its place and size in the assembly
+ * (model units), because part ids in the baked file change with every bake. `no` is only the
+ * drawing number and `n` the viewing axis of the front view.
+ */
 export const SHEETS = [
-  {ids: null, n: 'z', title: 'EXPERIMENT MODULE', sub: 'GENERAL ARRANGEMENT'},
-  {ids: [10], n: 'z', title: 'SIDE PANEL, BRACED', face: true},
-  {ids: [55], n: 'y', title: 'SUPPORT BRACKET'},
-  {ids: [26], n: 'x', title: 'END PLATE', face: true},
-  {ids: [119], n: 'z', title: 'OVAL COVER'},
-  {ids: [108], n: 'y', title: 'ISOLATOR MOUNT'},
-  {ids: [46], n: 'y', title: 'INSTRUMENT PLATE', face: true},
-  {ids: [69], n: 'y', title: 'CLAMP BLOCK'},
-  {ids: [4], n: 'z', title: 'BULKHEAD', face: true},
-  {ids: [29], n: 'x', title: 'EQUIPMENT FRAME'},
-  {ids: [36], n: 'x', title: 'CARRIER TRAY'},
-  {ids: [45], n: 'z', title: 'MOUNTING PLATE', face: true},
+  {n: 'z', title: 'EXPERIMENT MODULE', sub: 'GENERAL ARRANGEMENT'},
+  {no: 10, at: [-0.145, 0, 0.516], size: [1.226, 1.087, 0.048], n: 'z', title: 'SIDE PANEL, BRACED', face: true},
+  {no: 55, at: [0.664, 0, -0.003], size: [0.296, 0.103, 0.35], n: 'y', title: 'SUPPORT BRACKET'},
+  {no: 26, at: [0.492, 0, -0.003], size: [0.048, 1.087, 1.087], n: 'x', title: 'END PLATE', face: true},
+  {no: 119, at: [-0.512, 0.236, 0.239], size: [0.133, 0.362, 0.048], n: 'z', title: 'OVAL COVER'},
+  {no: 108, at: [-0.18, 0.239, -0.003], size: [0.191, 0.06, 0.189], n: 'y', title: 'ISOLATOR MOUNT'},
+  {no: 46, at: [-0.18, 0.42, -0.003], size: [0.906, 0.066, 0.906], n: 'y', title: 'INSTRUMENT PLATE', face: true},
+  {no: 69, at: [-0.263, 0.598, 0.223], size: [0.239, 0.109, 0.26], n: 'y', title: 'CLAMP BLOCK'},
+  {no: 4, at: [0, 0, -0.797], size: [1.881, 1.208, 0.06], n: 'z', title: 'BULKHEAD', face: true},
+  {no: 29, at: [-0.723, 0, -0.003], size: [0.181, 0.906, 0.906], n: 'x', title: 'EQUIPMENT FRAME'},
+  {no: 36, at: [0.622, 0, -0.51], size: [0.145, 0.785, 0.513], n: 'x', title: 'CARRIER TRAY'},
+  {no: 45, at: [-0.18, 0, 0.441], size: [0.906, 0.906, 0.018], n: 'z', title: 'MOUNTING PLATE', face: true},
 ]
+
+/** The part whose bounding box matches a sheet spec, or null. */
+export function findPart(source, {at, size}, tol = 0.03) {
+  let best = null, bd = tol
+  for (const p of source.parts.values()) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (const e of p.edges) for (const q of e.pts) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], q[a]); hi[a] = Math.max(hi[a], q[a]) }
+    let d = 0
+    for (let a = 0; a < 3; a++) d = Math.max(d, Math.abs((lo[a] + hi[a]) / 2 - at[a]), Math.abs(hi[a] - lo[a] - size[a]))
+    if (d < bd) { bd = d; best = p }
+  }
+  return best
+}
 
 // ---- Geometry -----------------------------------------------------------------------
 /** Edges as polylines in millimetres in the front-view frame (u right, v up, w to viewer). */
@@ -181,7 +202,7 @@ function features(view) {
 }
 
 // ---- Sheet builder --------------------------------------------------------------------
-class Sheet {
+export class Sheet {
   constructor() { this.strokes = []; this.texts = [] }
   line(phase, pen, pts) { this.strokes.push({phase, pts, ...PEN[pen]}) }
   rect(phase, pen, x0, y0, x1, y1) { this.line(phase, pen, [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0]) }
@@ -346,7 +367,7 @@ function drawSection(S, slabs, cx, cy, s, gap) {
   hatchRects(S, rects, gap)
 }
 
-function border(S, spec, no, count, scale) {
+export function border(S, spec, no, count, scale) {
   const W = SHEET_W, H = SHEET_H
   S.rect(0, 'grid', 3, 3, W - 3, H - 3)
   S.rect(0, 'frame', 10, 10, W - 10, H - 10)
@@ -369,12 +390,14 @@ function border(S, spec, no, count, scale) {
   const label = (s, x, y) => S.text(0, s, x, y, 1.75, 0, 0, 0.85)
   label('TITLE', x0 + 1.6, 45); S.text(0, spec.title, x0 + 2, 38.2, Math.min(4, 70 / (spec.title.length * 0.9)), 0, 6, 1)
   label('DRAWING NO.', x0 + 1.6, 31); S.text(0, spec.dwg, x0 + 2, 23, 4.2, 0, 3, 1)
-  label('SOURCE STEP', x0 + 75.6, 45); S.text(0, 'REXUS FENRIR', x0 + 76, 38.2, 2.8, 0, 6, 0.9)
-  label('PROJECTION', x0 + 75.6, 31)
+  const [k0, v0] = spec.source || ['SOURCE STEP', 'REXUS FENRIR']
+  label(k0, x0 + 75.6, 45); S.text(0, v0, x0 + 76, 38.2, 2.8, 0, 6, 0.9)
+  label(spec.kind ? 'DISCIPLINE' : 'PROJECTION', x0 + 75.6, 31)
   label('SCALE', x0 + 1.6, 17); S.text(0, scale, x0 + 2.4, 11.8, 3.1, 0, 6)
-  label('REV', x0 + 29.6, 17); S.text(0, 'V31', x0 + 34, 11.8, 3.1, 0, 3)
+  label('REV', x0 + 29.6, 17); S.text(0, spec.rev || 'V31', x0 + 34, 11.8, 3.1, 0, 3)
   label('SIZE', x0 + 53.6, 17); S.text(0, 'A4', x0 + 60, 11.8, 3.1, 0, 6)
   label('SHEET', x0 + 75.6, 17); S.text(0, `${no} OF ${count}`, x0 + 84, 11.8, 3.1, 0, 6)
+  if (spec.kind) { S.text(0, spec.kind, x0 + 76, 23.4, 2.8, 0, 6, 0.9); return }
   // Third-angle projection symbol: end circles, then the truncated cone.
   const px = x0 + 86, py = 25.2
   S.circle(0, 'thin', px, py, 3.2, 22); S.circle(0, 'thin', px, py, 1.6, 16)
@@ -385,11 +408,12 @@ function border(S, spec, no, count, scale) {
 const FU = p => p[0], FV = p => p[1], MW = p => -p[2]
 const ISO_U = p => (p[0] + p[2]) * 0.7071, ISO_V = p => p[1] * 0.8165 + (p[0] - p[2]) * 0.4082
 
-/** Build one sheet. `source` is extractParts() output. */
+/** Build one sheet, or null when the part is not in the file. `source` is extractParts() output. */
 export function buildSheet(source, spec, no, count) {
   const S = new Sheet()
-  const ga = !spec.ids
-  const all = ga ? [...source.parts.values()].flatMap(p => p.edges) : spec.ids.flatMap(id => source.parts.get(id).edges)
+  const ga = !spec.at, part = ga ? null : findPart(source, spec)
+  if (!ga && !part) return null
+  const all = ga ? [...source.parts.values()].flatMap(p => p.edges) : part.edges
   const view = toView(all, spec.n)
   let gaCut = null
   if (ga) {
@@ -403,7 +427,7 @@ export function buildSheet(source, spec, no, count) {
     })
   }
   const [w, h, d] = view.size
-  spec = {...spec, dwg: ga ? 'FENRIR-V31-GA' : `FENRIR-V31-${String(spec.ids[0]).padStart(3, '0')}`}
+  spec = {...spec, dwg: ga ? 'FENRIR-V31-GA' : `FENRIR-V31-${String(spec.no).padStart(3, '0')}`}
 
   // Left block: front view, side view to its right, top view above (third angle).
   const s = fitScale(w + d, h + d, 128, 128)

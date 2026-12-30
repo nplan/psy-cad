@@ -1,5 +1,5 @@
 // =====================================================================================
-//  WORLD: CODE — a gallery of floating editor panes that write themselves.
+//  WORLD: CODE — a flight through layers of floating editor panes that write themselves.
 //
 //  Each pane holds one document from code-content.js, laid out once as SDF glyphs. Every
 //  glyph knows its position on the pane's typing path, so the GPU reveals characters one by
@@ -9,7 +9,8 @@
 import {wrapPhase} from '../fly3d.js'
 import {buildSdfAtlas, pushGlyph, GLYPH_ADV, GLYPH_CAP, GLYPH_BASE} from '../glyph-atlas.js'
 import {DOCS, COLS, colourLine} from './code-content.js'
-import {stackSlots, stackFrame, placeOn, occlude, STACK_GAP} from './gallery.js'
+import {placeOn} from './gallery.js'
+import {flightLayers, layerFrame, veilBehind, buildThroughWires, drawThroughWires, LAYER_GAP} from './layers.js'
 
 const HALF_W = 1.1, HALF_H = 0.92
 const CELL = 0.081                 // glyph cell
@@ -30,6 +31,10 @@ const LINE_COST = 9                // pause at a line end, in characters
 const TERM_COST = 34               // terminal and diff lines appear whole at this pace
 const HOLD = 260                   // finished document stays this long before it restarts
 const FADE = 45
+const UNIT = 2.6                   // pane width that counts as scale 1 in layers.js (panes are tall)
+const SLOT_STEP = 3                // panes of one layer are this far apart in the document list
+const VEIL_EXTRA = 0.13            // text is dense, so dim the background more
+const WIRE_INK = 0.8               // links between the layers
 const NOMINAL_SPEED = 0.6          // world units per second, for panes first seen up close
 
 function compileDoc(fly, atlas, doc, seed) {
@@ -134,7 +139,7 @@ export class CodeFlyWorld {
     this.docs = []
     this.stats = {}
     this.clock = 0          // typing clock in characters (integrated dt x typing speed)
-    this.born = new Map()   // pane index -> clock value at which its document starts
+    this.born = new Map()   // pane id -> clock value at which its document starts
     this.last = null        // last frame's layout, for tests (__viz.world().last)
     this.meta = {id: 'code', name: 'Editor Panes', credit: 'Code: Psy-CAD source and flight computer firmware'}
   }
@@ -144,8 +149,9 @@ export class CodeFlyWorld {
     onStatus && onStatus('OPENING EDITOR PANES')
     this.atlas = buildSdfAtlas(this.fly.gl)
     this.docs = DOCS.map((d, i) => compileDoc(this.fly, this.atlas, d, i + 1))
-    this.backing = this.fly.createQuadVAO(new Float32Array([0, 0, -0.004, HALF_W, HALF_H, 0, 5, 5, 0, 0.985]))
+    this.backing = this.fly.createQuadVAO(new Float32Array([0, 0, -0.004, HALF_W, HALF_H, 0, 5, 5, 0, 1]))
     this.bar = this.fly.createQuadVAO(new Float32Array([0, 0, 0, 1, 1, 0, 3, 3, 0.3, 1]))
+    this.wires = buildThroughWires(this.fly, 5, {roles: [1, 4, 0]})
     this.stats = {panes: this.docs.length, glyphs: this.docs.reduce((a, d) => a + d.body.count, 0), rows: ROWS, cols: COLS}
     this.ready = true
   }
@@ -157,9 +163,9 @@ export class CodeFlyWorld {
     const dt = Math.max(0, Math.min(0.1, ctx.dt ?? 1 / 60))
     this.clock += dt * RATE * (cfg.codeSpeed ?? 1)
 
-    const f = stackFrame(frame)
-    const slots = stackSlots(flyZ, f.fogEnd, STACK_GAP * (cfg.codeSpacing ?? 1))
-    const seen = new Set(slots.map(s => s.k))
+    const f = layerFrame(frame), gap = LAYER_GAP * (cfg.codeSpacing ?? 1)
+    const layers = flightLayers(flyZ, f.fogEnd, gap, 1, UNIT)
+    const seen = new Set(layers.flatMap(l => l.sheets.map(s => s.id)))
     for (const k of this.born.keys()) if (!seen.has(k)) this.born.delete(k)
 
     const {progLine, progQuad, progGlyph} = fly
@@ -175,52 +181,58 @@ export class CodeFlyWorld {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, vao.count)
     }
     const drawn = []
-    for (const s of slots) {
-      const doc = this.docs[((s.k % this.docs.length) + this.docs.length) % this.docs.length]
-      // A pane enters with half a screen already written, and has been typing since.
-      if (!this.born.has(s.k)) {
-        const head = doc.starts[Math.min(doc.starts.length - 1, Math.round(ROWS * 0.5))]
-        this.born.set(s.k, this.clock - head - Math.max(0, f.fogEnd - s.dist) / NOMINAL_SPEED * RATE)
-      }
-      const cycle = doc.total + HOLD
-      const pen = (this.clock - this.born.get(s.k)) % cycle
-      // Fade between the end of a document and its restart, for panes that stay in view.
-      const fade = Math.min(1, pen / FADE, (cycle - pen) / FADE)
-      const line = smoothLine(doc, pen)
-      const scroll = Math.max(0, line - (ROWS - 6)) * PITCH
-      const hue = wrapPhase(frame.hue + s.k * 0.45)
-
-      gl.useProgram(progQuad.p)
-      occlude(gl, progQuad, this.backing, s.model)
-      draw(progQuad, doc.tint, s.model, hue)
-      // Soft highlight on the line being written, and its place in the minimap.
-      const yLine = BODY_TOP - (Math.min(line, doc.starts.length - 1.5) + 0.5) * PITCH + scroll
-      const cx = (GUTTER - MAP_W) / 2
-      draw(progQuad, this.bar, placeOn(s.model, cx, yLine, -0.001, HALF_W - (GUTTER + MAP_W) / 2, PITCH * 0.55), hue, 0.075 * fade)
-      const win = Math.min(ROWS, doc.starts.length - 1) * doc.mapPitch
-      draw(progQuad, this.bar, placeOn(s.model, HALF_W - MAP_W / 2, BODY_TOP - scroll / PITCH * doc.mapPitch - win / 2, -0.001, MAP_W / 2, win / 2), hue, 0.08)
-      if (doc.bands) {
-        gl.uniform2f(progQuad.u.uPen, pen, TIP)
-        gl.uniform4f(progQuad.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
-        draw(progQuad, doc.bands, s.model, hue, fade)
-        gl.uniform2f(progQuad.u.uPen, 0, 0)
-        gl.uniform4f(progQuad.u.uScroll, 0, 0, 0, 0)
-      }
-
+    for (const {k, sheets} of layers) {
       gl.useProgram(progLine.p)
-      gl.uniform2f(progLine.u.uPen, 0, 0)
-      draw(progLine, doc.frame, s.model, hue, INK)
-      gl.uniform2f(progLine.u.uPen, pen, TIP)
-      draw(progLine, doc.map, s.model, hue, fade)
+      gl.uniform1f(progLine.u.uLineWidth, f.lineWidth)
+      drawThroughWires(fly, this.wires, k, flyZ, gap, wrapPhase(frame.hue + 0.8), WIRE_INK)
+      for (const s of sheets) {
+        const doc = this.docs[(((k + (s.id - k * 4) * SLOT_STEP) % this.docs.length) + this.docs.length) % this.docs.length]
+        // A pane enters with half a screen already written, and has been typing since.
+        if (!this.born.has(s.id)) {
+          const head = doc.starts[Math.min(doc.starts.length - 1, Math.round(ROWS * 0.5))]
+          this.born.set(s.id, this.clock - head - Math.max(0, f.fogEnd - s.dist) / NOMINAL_SPEED * RATE)
+        }
+        const cycle = doc.total + HOLD
+        const pen = (this.clock - this.born.get(s.id)) % cycle
+        // Fade between the end of a document and its restart, for panes that stay in view.
+        const fade = Math.min(1, pen / FADE, (cycle - pen) / FADE)
+        const line = smoothLine(doc, pen)
+        const scroll = Math.max(0, line - (ROWS - 6)) * PITCH
+        const hue = wrapPhase(frame.hue + s.id * 0.37)
 
-      gl.useProgram(progGlyph.p)
-      gl.uniform2f(progGlyph.u.uPen, 0, 0)
-      gl.uniform4f(progGlyph.u.uScroll, 0, 0, 0, 0)
-      draw(progGlyph, doc.chrome, s.model, hue)
-      gl.uniform2f(progGlyph.u.uPen, pen, TIP)
-      gl.uniform4f(progGlyph.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
-      draw(progGlyph, doc.body, s.model, hue, fade * INK)
-      drawn.push({k: s.k, dist: +s.dist.toFixed(3), side: s.side, name: doc.name, pen: +pen.toFixed(2), scroll: +scroll.toFixed(4)})
+        gl.useProgram(progQuad.p)
+        veilBehind(gl, progQuad, this.backing, s.model, s.veil + VEIL_EXTRA)
+        draw(progQuad, doc.tint, s.model, hue)
+        // Soft highlight on the line being written, and its place in the minimap.
+        const yLine = BODY_TOP - (Math.min(line, doc.starts.length - 1.5) + 0.5) * PITCH + scroll
+        const cx = (GUTTER - MAP_W) / 2
+        draw(progQuad, this.bar, placeOn(s.model, cx, yLine, -0.001, HALF_W - (GUTTER + MAP_W) / 2, PITCH * 0.55), hue, 0.075 * fade)
+        const win = Math.min(ROWS, doc.starts.length - 1) * doc.mapPitch
+        draw(progQuad, this.bar, placeOn(s.model, HALF_W - MAP_W / 2, BODY_TOP - scroll / PITCH * doc.mapPitch - win / 2, -0.001, MAP_W / 2, win / 2), hue, 0.08)
+        if (doc.bands) {
+          gl.uniform2f(progQuad.u.uPen, pen, TIP)
+          gl.uniform4f(progQuad.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
+          draw(progQuad, doc.bands, s.model, hue, fade)
+          gl.uniform2f(progQuad.u.uPen, 0, 0)
+          gl.uniform4f(progQuad.u.uScroll, 0, 0, 0, 0)
+        }
+
+        gl.useProgram(progLine.p)
+        gl.uniform1f(progLine.u.uLineWidth, f.lineWidth * s.scale)   // strokes grow with their pane
+        gl.uniform2f(progLine.u.uPen, 0, 0)
+        draw(progLine, doc.frame, s.model, hue, INK)
+        gl.uniform2f(progLine.u.uPen, pen, TIP)
+        draw(progLine, doc.map, s.model, hue, fade)
+
+        gl.useProgram(progGlyph.p)
+        gl.uniform2f(progGlyph.u.uPen, 0, 0)
+        gl.uniform4f(progGlyph.u.uScroll, 0, 0, 0, 0)
+        draw(progGlyph, doc.chrome, s.model, hue)
+        gl.uniform2f(progGlyph.u.uPen, pen, TIP)
+        gl.uniform4f(progGlyph.u.uScroll, scroll, BODY_BOT - PITCH * 0.4, BODY_TOP + PITCH * 0.4, PITCH * 0.9)
+        draw(progGlyph, doc.body, s.model, hue, fade * INK)
+        drawn.push({k, id: s.id, dist: +s.dist.toFixed(3), facing: s.facing, name: doc.name, pen: +pen.toFixed(2), scroll: +scroll.toFixed(4)})
+      }
     }
     gl.bindTexture(gl.TEXTURE_2D, null)
     this.last = {drawn}

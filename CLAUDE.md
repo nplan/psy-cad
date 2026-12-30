@@ -21,7 +21,8 @@ node tools/inspect.mjs --compare <specA> <specB>    # reactivity changes; also c
 ```bash
 node --check <each changed .js/.mjs file>
 node src/build.mjs
-node tools/test-features.mjs
+node tools/test-features.mjs   # includes test-club and test-flight
+node tools/test-beat.mjs       # Club beat tracking
 ```
 
 Commit the rebuilt `index.html` together with the source change.
@@ -30,7 +31,7 @@ Commit the rebuilt `index.html` together with the source change.
 
 - The background is pure black.
 - PCB (`wren-v`) is the default world.
-- Flight, sway and bank are smooth and 100% independent of music. Music changes only colour, glow and brightness.
+- Sway, look, bank and field of view are smooth and 100% independent of music. Flight speed never follows beats or loudness; its only link to sound is the idle crawl after 2 s of silence (`src/flight.js`). Music changes only colour, glow and brightness.
 - `src/inspect.js` stays behind `?capture=1` and must not affect normal sessions.
 
 ## Git and deliverables

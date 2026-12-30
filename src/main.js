@@ -1,6 +1,7 @@
 // =====================================================================================
 //  MAIN — Psy-CAD v3 infinite 3D fly-through.
-//  Camera speed, sway, roll and FOV come only from knobs. Music drives glow,
+//  Camera speed, sway, roll and FOV come only from knobs. The one exception is flight.js:
+//  with no music playing the flight eases down to a crawl. Music drives glow,
 //  colour and brightness only: the mood engine (features.js) picks colours on the
 //  joyful indigo-to-pink arc (258°–342° OKLCH), a continuous loudness envelope sets
 //  brightness, three band groups weight the line roles, and beat-locked pulses stay
@@ -21,6 +22,7 @@ import {mountDock} from './dock.js'
 import {mountPanel} from './panel.js'
 import {MoodDirector, moodColors, arcColor} from './features.js'
 import {ClubDirector} from './club.js'
+import {Flight} from './flight.js'
 import {createInspector} from './inspect.js'
 import {mountDevRecorder} from './devrec.js'
 
@@ -184,7 +186,7 @@ const S = {
   // Mood engine output (hue on the joyful arc, chroma, valence/arousal, loudness level,
   // 3 band groups) and the six role colours derived from it.
   mood: null, moodCols: null, colors: null, club: null, bands: [1, 1, 1],
-  flyZ: 0.4, flyVel: 0, swayPhase: 0, rollPhase: 0, beatTotal: 0,
+  flyZ: 0.4, flyVel: 0, flight: null, sound: false, present: false, swayPhase: 0, rollPhase: 0, beatTotal: 0,
   hue: 0, glitch: 0, manualGlitch: 0,
   boardFade: 0, boardFadeTarget: 1,
   // Soft beat halo: one rate-limited swell (attack 12 ms, release 220 ms, >= 450 ms apart)
@@ -198,7 +200,7 @@ const wrap = (x, p) => x - Math.floor(x / p) * p
 const WORLD_SPEED = {pcb3d: 1.02, mech: 0.9, tables: 1.12, drawing: 0.76, code: 0.76}
 // Club style per world: light left at full wash, and haze. Dense or text-heavy worlds
 // need less of both, or the bright state buries their lines.
-const CLUB_LIGHT = {pcb3d: [0.85, 4.8], mech: [0.42, 1.9], tables: [0.56, 1.7], drawing: [0.78, 3.1], code: [0.67, 2.5]}
+const CLUB_LIGHT = {pcb3d: [0.85, 4.8], mech: [0.42, 1.9], tables: [0.78, 2.4], drawing: [0.78, 3.1], code: [0.67, 2.5]}
 const HALO_MIN_GAP = 0.45
 const HALO_ATTACK = 0.012
 const HALO_RELEASE = 0.22
@@ -287,9 +289,12 @@ function update(dt, audioDt = dt) {
   S.hue += dt * cfg.hueDrift * (0.06 + 0.08 * mood.arousal * mood.live)
 
   const worldSpeedBase = (board && WORLD_SPEED[board.type]) || 1.02
-  const targetVel = cfg.flySpeed * worldSpeedBase
-  S.flyVel += (targetVel - S.flyVel) * (1 - Math.exp(-dt / 0.35))
-  S.flyZ += dt * S.flyVel
+  // Only music versus silence reaches the flight, never a beat or a level.
+  S.sound = !!(raw.feat && raw.feat.live)
+  S.flight = {speed: cfg.flySpeed * worldSpeedBase, idle: cfg.idleSpeed ?? 0.1, ease: cfg.idleEase ?? 2.5}
+  S.flyZ += flight.step(dt, {...S.flight, sound: S.sound})
+  S.flyVel = flight.vel
+  S.present = flight.presence.present
   S.swayPhase += dt * 0.22 * cfg.flySway
   S.rollPhase += dt * 0.16 * cfg.flyRoll
 
@@ -298,6 +303,7 @@ function update(dt, audioDt = dt) {
   return {raw, drive, kick, halo, energy, mood, dt}
 }
 
+const flight = new Flight()
 const moodDirector = new MoodDirector()
 const clubDirector = new ClubDirector()
 const themeRoles = () => [pal.topA, pal.topB, pal.botA, pal.botB, pal.inA, pal.via]

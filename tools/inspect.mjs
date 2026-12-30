@@ -7,6 +7,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
 import {ALL_KNOBS, CHOICES, PALETTES, canonicalSampleId} from '../src/config.js'
+import {checkFlight} from '../src/flight.js'
 import {styleEvents, clubEvents, renderEvents} from './test-synth.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -20,17 +21,20 @@ const HELP = `Psy-CAD visual inspection: deterministic frames + music reactivity
 Usage: node tools/inspect.mjs [options]
 
   --world <id>            wren-v|pcb (default), mech-fenrir|mechanical, mech-drawing|drawing,
-                          tables-sdf|tables, code
+                          tables-sdf|spreadsheets|tables, code
   --audio <spec>          silence (default)
-                          synthetic:bpm=128,key=A,mode=minor,energy=0.75[,structure=steady|club]
+                          synthetic:bpm=128,key=A,mode=minor,energy=0.75[,structure=steady|club|pause]
                             club = groove -> breakdown -> build -> blackout -> drop, scaled to
                             --seconds (16 s at 128 BPM puts every change on a bar line)
+                            pause = music, silence, music in thirds: shows the idle crawl
                           path to an audio file (.wav .mp3 .ogg ...), looped if short
   --compare <A> <B>       two audio specs on the same world and timeline, side by side
                           (same as --audioA <A> --audioB <B>)
   --seconds <n>           length of the run (default 6)
   --fps <n>               captured frames per second, up to ${SIM_HZ} (default 2)
   --size <WxH>            render size (default 1280x720)
+  --crop <WxH+X+Y>        show only this part of each frame at full resolution, to check fine
+                          detail such as arcs (metrics still cover the whole frame)
   --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=,
                           reactivityStyle=mood|club)
   --reduced-motion        emulate prefers-reduced-motion: reduce
@@ -39,6 +43,8 @@ Usage: node tools/inspect.mjs [options]
 
 Writes contact-sheet.png (compare.png with --compare) and metrics.json.
 Exits 1 on WebGL errors, uncaught page errors, or a camera that reacts to music; 2 on bad usage.
+Sway, look, bank and field of view must not change with the audio at all. Forward speed may
+change between music and silence (the idle crawl), but not with beats or level.
 Key detection needs several seconds of music: use --seconds 12 or more to judge key and mode.
 
 Examples:
@@ -52,7 +58,7 @@ const bad = msg => { throw new UsageError(msg) }
 
 // ---- command line ----------------------------------------------------------------------
 function parseArgs(argv) {
-  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', out: null, params: []}
+  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', crop: null, out: null, params: []}
   for (let i = 0; i < argv.length; i++) {
     const eq = argv[i].startsWith('--') ? argv[i].indexOf('=') : -1
     const flag = eq > 0 ? argv[i].slice(0, eq) : argv[i]
@@ -72,13 +78,14 @@ function parseArgs(argv) {
     else if (flag === '--seconds') o.seconds = Number(next())
     else if (flag === '--fps') o.fps = Number(next())
     else if (flag === '--size') o.size = next()
+    else if (flag === '--crop') o.crop = next()
     else if (flag === '--out') o.out = next()
     else if (flag === '--reduced-motion') o.reducedMotion = true
     else if (flag === '--param') o.params.push(next())
     else bad(`Unknown option: ${argv[i]}`)
   }
   if (o.help) return o
-  const alias = {pcb: 'wren-v', wren: 'wren-v', pcb3d: 'wren-v', tables: 'tables-sdf', sheet: 'tables-sdf'}
+  const alias = {pcb: 'wren-v', wren: 'wren-v', pcb3d: 'wren-v', mechanical: 'mech-fenrir'}
   const w = o.world.trim().toLowerCase()
   const world = alias[w] || canonicalSampleId(w)
   if (!WORLDS.includes(world)) bad(`Unknown world "${o.world}". Use one of: ${WORLDS.join(', ')}`)
@@ -86,6 +93,13 @@ function parseArgs(argv) {
   if (!(o.fps > 0 && o.fps <= SIM_HZ)) bad(`--fps must be above 0 and at most ${SIM_HZ}`)
   const m = /^(\d+)x(\d+)$/i.exec(o.size)
   if (!m || +m[1] < 64 || +m[2] < 64) bad('--size must look like 1280x720')
+  let crop = null
+  if (o.crop) {
+    const c = /^(\d+)x(\d+)\+(\d+)\+(\d+)$/.exec(o.crop)
+    if (!c) bad('--crop must look like 640x360+320+180')
+    crop = {w: +c[1], h: +c[2], x: +c[3], y: +c[4]}
+    if (crop.w < 64 || crop.h < 36 || crop.x + crop.w > +m[1] || crop.y + crop.h > +m[2]) bad('--crop must lie inside --size (at least 64x36)')
+  }
   if (!!o.a !== !!o.b) bad('Comparing needs two specs: --compare <A> <B>, or both --audioA and --audioB')
   if (o.a && o.audio) bad('Use either --audio or --compare, not both')
   const frames = Math.floor(o.seconds * o.fps + 1e-6)
@@ -117,7 +131,7 @@ function parseArgs(argv) {
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   return {
-    world, params, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2],
+    world, params, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2], crop,
     out: path.resolve(o.out || path.join(ROOT, 'shots', `inspect-${stamp}`)),
     captureSteps: Array.from({length: frames}, (_, i) => Math.round((i + 1) * SIM_HZ / o.fps)),
     specs: (o.a ? [o.a, o.b] : [o.audio || 'silence']).map(s => parseAudio(s, o.seconds)),
@@ -141,11 +155,16 @@ function parseAudio(spec, seconds) {
     if (!(o.bpm >= 40 && o.bpm <= 220)) bad('bpm must be 40 to 220')
     if (!(o.energy >= 0 && o.energy <= 1)) bad('energy must be 0 to 1')
     if (!['major', 'minor'].includes(o.mode)) bad('mode must be major or minor')
-    if (!['steady', 'club'].includes(o.structure)) bad('structure must be steady or club')
+    if (!['steady', 'club', 'pause'].includes(o.structure)) bad('structure must be steady, club or pause')
     const tonic = (PITCH[m[1].toUpperCase()] + (m[2] === '#' ? 1 : m[2] === 'b' ? 11 : 0)) % 12
     const style = {tonic, mode: o.mode, bpm: o.bpm, energy: o.energy, seconds}
     const {events, sections} = o.structure === 'club' ? clubEvents(style) : {events: styleEvents(style), sections: []}
     const {samples} = renderEvents(events, SR, seconds)
+    if (o.structure === 'pause') {
+      const a = seconds / 3, b = 2 * seconds / 3
+      samples.fill(0, Math.round(a * SR), Math.round(b * SR))
+      sections.push({name: 'music', t0: 0, t1: a}, {name: 'silence', t0: a, t1: b}, {name: 'music', t0: b, t1: seconds})
+    }
     return {spec, kind: 'synthetic', settings: o, sections, pcm: samples.map(x => Math.max(-1, Math.min(1, x)))}
   }
   const file = path.resolve(spec.replace(/^~(?=\/)/, process.env.HOME || '~'))
@@ -246,7 +265,7 @@ async function run(browser, origin, opt, index, tileW) {
     const frames = [], tiles = []
     let done = 0
     for (const step of opt.captureSteps) {
-      const r = await page.evaluate(captureFrame, {n: step - done, tileW})
+      const r = await page.evaluate(captureFrame, {n: step - done, tileW, crop: opt.crop})
       done = step
       for (const e of r.gl) webglErrors.push(`t=${r.frame.t.toFixed(2)}s ${e}`)
       const section = spec.sections.find(s => r.frame.t <= s.t1 + 1e-6)
@@ -254,14 +273,14 @@ async function run(browser, origin, opt, index, tileW) {
       frames.push(r.frame)
       tiles.push(r.tile)
     }
-    const end = await page.evaluate(() => ({trace: window.__viz.inspect.trace(), errors: window.__viz.errors}))
+    const end = await page.evaluate(() => ({trace: window.__viz.inspect.trace(), flight: window.__viz.inspect.flight(), errors: window.__viz.errors}))
     for (const e of end.errors) if (!pageErrors.some(p => p.includes(e))) pageErrors.push(e)
-    return {info, frames, tiles, trace: end.trace, consoleErrors, webglErrors, pageErrors}
+    return {info, frames, tiles, trace: end.trace, flight: checkFlight(end.flight.rows, end.flight.dt, end.flight.settings), consoleErrors, webglErrors, pageErrors}
   } finally { await context.close() }
 }
 
 /** Runs in the page: step the simulation, then measure and shrink the canvas. */
-function captureFrame({n, tileW}) {
+function captureFrame({n, tileW, crop}) {
   const src = document.getElementById('c'), gl = src.getContext('webgl2'), W = src.width, H = src.height
   const t0 = performance.now()
   const frame = window.__viz.inspect.step(n)
@@ -299,10 +318,11 @@ function captureFrame({n, tileW}) {
   frame.dominantHue = total ? best * 5 + 2.5 : null
 
   const tile = document.createElement('canvas')
-  tile.width = tileW; tile.height = Math.round(tileW * H / W)
+  const c = crop || {x: 0, y: 0, w: W, h: H}
+  tile.width = tileW; tile.height = Math.round(tileW * c.h / c.w)
   const tg = tile.getContext('2d')
   tg.imageSmoothingQuality = 'high'
-  tg.drawImage(full, 0, 0, tile.width, tile.height)
+  tg.drawImage(full, c.x, c.y, c.w, c.h, 0, 0, tile.width, tile.height)
   return {frame, gl: errs, tile: tile.toDataURL('image/png')}
 }
 
@@ -313,9 +333,10 @@ function layout(opt) {
   const groups = compare ? (n <= 4 ? 1 : n <= 16 ? 2 : 3) : Math.min(n, n <= 4 ? 2 : n <= 12 ? 3 : n <= 24 ? 4 : 6)
   const per = compare ? 2 : 1, cols = groups * per, rows = Math.ceil(n / groups)
   const gap = 8, BAR = 46, head = 40 + 26 * opt.specs.length
-  let tileW = Math.min(opt.width, cols <= 2 ? 800 : cols <= 4 ? 640 : 480)
+  const view = opt.crop || {w: opt.width, h: opt.height}
+  let tileW = opt.crop ? opt.crop.w : Math.min(opt.width, cols <= 2 ? 800 : cols <= 4 ? 640 : 480)
   // Canvas limits: keep the sheet under 16000 px tall.
-  const aspect = opt.height / opt.width
+  const aspect = view.h / view.w
   tileW = Math.max(160, Math.min(tileW, Math.floor((15500 / rows - BAR - gap) / aspect)))
   return {cols, rows, groups, per, gap, BAR, head, tileW, tileH: Math.round(tileW * aspect)}
 }
@@ -357,7 +378,7 @@ async function drawSheet({L, title, specs, runs}) {
     font(fs)
     g.textAlign = 'right'
     text(club ? `${club.section.toUpperCase()}  ${club.pairName}` : `${f.mood.key ? `${f.mood.key} ${f.mood.mode}` : 'no key'}  hue ${Math.round(f.mood.hue)}°`, x + tileW - pad, y1, inner * 0.5, '#e6e8ef')
-    text(`luma ${f.meanLuma.toFixed(3)}`, x + tileW - pad, y2, inner * 0.35, '#e6e8ef')
+    text(`speed ${f.flight.speed.toFixed(2)}  luma ${f.meanLuma.toFixed(3)}`, x + tileW - pad, y2, inner * 0.35, '#e6e8ef')
     g.textAlign = 'left'
     const on = club ? club.kick : f.audio.beat
     g.beginPath(); g.arc(lx + fs * 0.4, y2, fs * 0.36, 0, 7)
@@ -374,10 +395,17 @@ const round = v => typeof v === 'number' ? +v.toFixed(5) : Array.isArray(v) ? v.
 const range = xs => { const v = xs.filter(x => x != null); return v.length ? [Math.min(...v), Math.max(...v)] : null }
 const hueDelta = (a, b) => a == null || b == null ? null : ((b - a + 540) % 360) - 180
 
+const Z = 2   // forward distance in a trace row
 function compareRuns(a, b) {
-  let maxDev = a.trace.length === b.trace.length ? 0 : Infinity
-  a.trace.forEach((row, i) => row.forEach((v, k) => { maxDev = Math.max(maxDev, Math.abs(v - (b.trace[i] ? b.trace[i][k] : NaN))) }))
-  const match = maxDev === 0
+  // Everything except forward distance must match exactly. Forward distance may differ only
+  // through the idle crawl, which checkFlight() has verified for each run on its own.
+  let maxDev = a.trace.length === b.trace.length ? 0 : Infinity, zDev = 0
+  a.trace.forEach((row, i) => row.forEach((v, k) => {
+    const d = Math.abs(v - (b.trace[i] ? b.trace[i][k] : NaN))
+    if (k === Z) zDev = Math.max(zDev, d)
+    else maxDev = Math.max(maxDev, d)
+  }))
+  const match = maxDev === 0 && a.flight.ok && b.flight.ok
   const deltas = a.frames.map((f, i) => {
     const h = b.frames[i]
     return {
@@ -387,7 +415,7 @@ function compareRuns(a, b) {
       camera: h.camera.map((v, k) => v - f.camera[k]), cameraIdentical: h.camera.every((v, k) => v === f.camera[k]),
     }
   })
-  return {match, maxDev: Number.isNaN(maxDev) ? Infinity : maxDev, steps: a.trace.length, deltas}
+  return {match, zDev, maxDev: Number.isNaN(maxDev) ? Infinity : maxDev, steps: a.trace.length, deltas}
 }
 
 function describe(r) {
@@ -414,13 +442,13 @@ async function main() {
     const runs = await Promise.all(opt.specs.map((_, i) => run(browser, server.origin, opt, i, L.tileW)))
     const page = await browser.newPage()
     await page.goto(`${server.origin}/__blank`)
-    const title = `${opt.world}  ${opt.width}x${opt.height}  ${opt.seconds}s at ${opt.fps} fps${Object.keys(opt.params).length ? '  ' + Object.entries(opt.params).map(p => p.join('=')).join(' ') : ''}`
+    const title = `${opt.world}  ${opt.width}x${opt.height}  ${opt.seconds}s at ${opt.fps} fps${opt.crop ? `  crop ${opt.crop.w}x${opt.crop.h}+${opt.crop.x}+${opt.crop.y}` : ''}${Object.keys(opt.params).length ? '  ' + Object.entries(opt.params).map(p => p.join('=')).join(' ') : ''}`
     const sheet = await page.evaluate(drawSheet, {L, title, specs: opt.specs.map(s => s.spec), runs: runs.map(r => ({frames: r.frames, tiles: r.tiles}))})
 
     const all = k => runs.flatMap((r, i) => r[k].map(e => compare ? `${'AB'[i]}: ${e}` : e))
     const errors = {consoleErrors: all('consoleErrors'), webglErrors: all('webglErrors'), pageErrors: all('pageErrors')}
     const cmp = compare ? compareRuns(...runs) : null
-    const runMeta = i => ({audio: opt.specs[i].spec, settings: opt.specs[i].settings, sections: opt.specs[i].sections, frames: runs[i].frames})
+    const runMeta = i => ({audio: opt.specs[i].spec, flight: runs[i].flight, settings: opt.specs[i].settings, sections: opt.specs[i].sections, frames: runs[i].frames})
     const metrics = {
       meta: {
         tool: 'tools/inspect.mjs', world: opt.world, seconds: opt.seconds, captureFps: opt.fps, simulationHz: SIM_HZ,
@@ -434,7 +462,7 @@ async function main() {
         },
       },
       ...(compare
-        ? {flightMusicIndependent: cmp.match, cameraMaxDeviation: String(cmp.maxDev), cameraStepsCompared: cmp.steps, a: runMeta(0), b: runMeta(1), deltas: cmp.deltas}
+        ? {flightMusicIndependent: cmp.match, cameraMaxDeviation: String(cmp.maxDev), idleCrawlDistance: cmp.zDev, cameraStepsCompared: cmp.steps, a: runMeta(0), b: runMeta(1), deltas: cmp.deltas}
         : runMeta(0)),
       ...errors,
     }
@@ -446,11 +474,12 @@ async function main() {
 
     console.log(title)
     runs.forEach((r, i) => console.log(`${compare ? 'AB'[i] + ' ' : ''}${opt.specs[i].spec}\n  ${describe(r)}`))
-    if (cmp) console.log(`camera: ${cmp.match ? `identical over ${cmp.steps} steps, flight is music-independent` : `DIFFERS, max deviation ${cmp.maxDev}`}`)
+    runs.forEach((r, i) => console.log(`${compare ? 'AB'[i] + ' ' : ''}flight: ${r.flight.ok ? `not beat-driven, ${r.flight.changes} music/silence change(s), speed ${range(r.frames.map(f => f.flight.speed)).map(x => x.toFixed(3)).join('-')}` : `REACTS TO MUSIC: ${r.flight.reason}`}`))
+    if (cmp) console.log(`camera: ${cmp.maxDev === 0 ? `sway, look, bank and field of view identical over ${cmp.steps} steps` : `DIFFERS, max deviation ${cmp.maxDev}`}; forward distance ${cmp.zDev === 0 ? 'identical' : `differs by up to ${cmp.zDev.toFixed(3)} through the idle crawl`}`)
     console.log(`errors: ${errors.webglErrors.length} WebGL, ${errors.pageErrors.length} page, ${errors.consoleErrors.length} console`)
     for (const e of [...errors.webglErrors, ...errors.pageErrors, ...errors.consoleErrors].slice(0, 10)) console.log('  ' + e)
     console.log(`${png}\n${json}`)
-    return errors.webglErrors.length || errors.pageErrors.length || (cmp && !cmp.match) ? 1 : 0
+    return errors.webglErrors.length || errors.pageErrors.length || runs.some(r => !r.flight.ok) || (cmp && !cmp.match) ? 1 : 0
   } finally {
     if (browser) await browser.close()
     await server.close()
