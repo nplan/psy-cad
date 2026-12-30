@@ -38,6 +38,11 @@ Usage: node tools/inspect.mjs [options]
   --param <key=val>       override a tuning knob, repeatable (viaGlow = flyVias; also palette=,
                           reactivityStyle=mood|club)
   --reduced-motion        emulate prefers-reduced-motion: reduce
+  --bench                 measure frame rate instead of drawing a sheet: uncapped render cost at a
+                          fixed resolution, then the live page at the display rate. Flies at full
+                          speed in silence for --seconds (default 20) at --size (default 1920x1080)
+  --serve <url>=<file>    answer this URL path with another file, repeatable, to compare builds,
+                          e.g. /data/mech-fenrir.bin=shots/old.bin
   --out <dir>             output folder (default shots/inspect-<timestamp>)
   --help
 
@@ -58,7 +63,7 @@ const bad = msg => { throw new UsageError(msg) }
 
 // ---- command line ----------------------------------------------------------------------
 function parseArgs(argv) {
-  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: 6, fps: 2, size: '1280x720', crop: null, out: null, params: []}
+  const o = {world: 'wren-v', audio: null, a: null, b: null, seconds: null, fps: 2, size: null, crop: null, out: null, params: [], serve: []}
   for (let i = 0; i < argv.length; i++) {
     const eq = argv[i].startsWith('--') ? argv[i].indexOf('=') : -1
     const flag = eq > 0 ? argv[i].slice(0, eq) : argv[i]
@@ -80,11 +85,22 @@ function parseArgs(argv) {
     else if (flag === '--size') o.size = next()
     else if (flag === '--crop') o.crop = next()
     else if (flag === '--out') o.out = next()
+    else if (flag === '--bench') o.bench = true
+    else if (flag === '--serve') o.serve.push(next())
     else if (flag === '--reduced-motion') o.reducedMotion = true
     else if (flag === '--param') o.params.push(next())
     else bad(`Unknown option: ${argv[i]}`)
   }
   if (o.help) return o
+  o.seconds ??= o.bench ? 20 : 6
+  o.size ??= o.bench ? '1920x1080' : '1280x720'
+  if (o.bench && (o.a || o.b || o.audio)) bad('--bench always runs in silence')
+  const overrides = {}
+  for (const p of o.serve) {
+    const at = p.indexOf('='), file = path.resolve(p.slice(at + 1))
+    if (at < 2 || p[0] !== '/' || !fs.existsSync(file)) bad(`--serve needs /url/path=existing-file, got "${p}"`)
+    overrides[p.slice(0, at)] = file
+  }
   const alias = {pcb: 'wren-v', wren: 'wren-v', pcb3d: 'wren-v', mechanical: 'mech-fenrir'}
   const w = o.world.trim().toLowerCase()
   const world = alias[w] || canonicalSampleId(w)
@@ -104,7 +120,7 @@ function parseArgs(argv) {
   if (o.a && o.audio) bad('Use either --audio or --compare, not both')
   const frames = Math.floor(o.seconds * o.fps + 1e-6)
   if (frames < 1) bad('--seconds x --fps gives no frames')
-  if (frames > 400) bad(`${frames} frames is too many for one sheet (limit 400)`)
+  if (!o.bench && frames > 400) bad(`${frames} frames is too many for one sheet (limit 400)`)
   // Knobs go in as URL parameters, so they apply before the world is built.
   const params = {}
   for (const p of o.params) {
@@ -131,7 +147,7 @@ function parseArgs(argv) {
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   return {
-    world, params, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2], crop,
+    world, params, bench: !!o.bench, overrides, reducedMotion: !!o.reducedMotion, seconds: o.seconds, fps: o.fps, width: +m[1], height: +m[2], crop,
     out: path.resolve(o.out || path.join(ROOT, 'shots', `inspect-${stamp}`)),
     captureSteps: Array.from({length: frames}, (_, i) => Math.round((i + 1) * SIM_HZ / o.fps)),
     specs: (o.a ? [o.a, o.b] : [o.audio || 'silence']).map(s => parseAudio(s, o.seconds)),
@@ -176,7 +192,7 @@ function parseAudio(spec, seconds) {
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml'}
 
 /** Serves the repo on loopback, public/data/ also as /data/ (like production), and the audio. */
-async function serve(specs) {
+async function serve(specs, overrides) {
   const server = http.createServer((req, res) => {
     const send = (code, body, type = 'text/plain') => { res.writeHead(code, {'content-type': type, 'cache-control': 'no-store'}); res.end(body) }
     try {
@@ -188,6 +204,7 @@ async function serve(specs) {
       }
       if (p === '/__blank') return send(200, '<!doctype html><title>sheet</title>', MIME['.html'])
       if (p === '/') p = '/index.html'
+      if (overrides[p]) return send(200, fs.readFileSync(overrides[p]), MIME[path.extname(overrides[p])] || 'application/octet-stream')
       if (p.startsWith('/data/')) p = '/public' + p
       const file = path.join(ROOT, p)
       if (!file.startsWith(ROOT + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(404, 'Not found')
@@ -326,6 +343,57 @@ function captureFrame({n, tileW, crop}) {
   return {frame, gl: errs, tile: tile.toDataURL('image/png')}
 }
 
+// ---- frame rate ------------------------------------------------------------------------
+async function bench(browser, origin, opt) {
+  const errors = []
+  const open = async extra => {
+    const page = await browser.newPage({viewport: {width: opt.width, height: opt.height}, deviceScaleFactor: 1})
+    page.on('pageerror', e => errors.push(String(e)))
+    page.on('console', m => m.type() === 'error' && errors.push(m.text()))
+    await page.goto(`${origin}/index.html?${new URLSearchParams({reset: '1', ui: '0', world: opt.world, idleSpeed: 1, ...opt.params, ...extra})}`)
+    await page.waitForFunction(() => window.__viz && window.__viz.ready, null, {timeout: 45000})
+    return page
+  }
+  // Uncapped: fixed resolution and path, one GPU sync per frame so no work is hidden.
+  let page = await open({capture: '1'})
+  const uncapped = await page.evaluate(frames => {
+    const v = window.__viz, c = document.getElementById('c'), gl = c.getContext('webgl2'), px = new Uint8Array(4), ms = []
+    let segs = 0
+    for (let i = -120; i < frames; i++) {
+      const t0 = performance.now()
+      v.step(1 / 60)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+      if (i < 0) continue   // warm-up
+      ms.push(performance.now() - t0)
+      const last = v.world().last
+      if (last && last.drawn) segs += last.drawn.reduce((a, d) => a + d.count, 0)
+    }
+    const s = [...ms].sort((a, b) => a - b), at = q => +s[Math.floor((s.length - 1) * q)].toFixed(2)
+    return {
+      fps: +(1000 * ms.length / ms.reduce((a, b) => a + b, 0)).toFixed(1), medianMs: at(0.5), p95Ms: at(0.95), p99Ms: at(0.99), maxMs: at(1),
+      over16_7ms: ms.filter(x => x > 1000 / 60).length, frames: ms.length, size: [c.width, c.height],
+      segmentsPerFrame: Math.round(segs / ms.length), world: v.board().info,
+    }
+  }, Math.round(opt.seconds * SIM_HZ))
+  await page.close()
+  // Live: the normal page, paced by the browser, with its adaptive resolution on.
+  page = await open({})
+  await page.waitForTimeout(3000)
+  const live = await page.evaluate(ms => new Promise(done => {
+    const t = [], q = []
+    const f = () => {
+      t.push(performance.now()); q.push(window.__viz.perf().quality)
+      if (t.at(-1) - t[0] < ms) return requestAnimationFrame(f)
+      const d = t.slice(1).map((x, i) => x - t[i]), p = window.__viz.perf()
+      done({fps: +(1000 * d.length / (t.at(-1) - t[0])).toFixed(1), over25ms: d.filter(x => x > 25).length, maxMs: +Math.max(...d).toFixed(1), frames: d.length, minQuality: Math.min(...q), size: [p.w, p.h]})
+    }
+    requestAnimationFrame(f)
+  }), opt.seconds * 1000)
+  await page.close()
+  return {uncapped, live, errors}
+}
+
 // ---- contact sheet ---------------------------------------------------------------------
 function layout(opt) {
   const n = opt.captureSteps.length, compare = opt.specs.length === 2
@@ -435,10 +503,15 @@ async function main() {
   if (opt.help) { console.log(HELP); return 0 }
   warnIfStale()
   const compare = opt.specs.length === 2, L = layout(opt)
-  const server = await serve(opt.specs)
+  const server = await serve(opt.specs, opt.overrides)
   let browser = null
   try {
     browser = await launch()
+    if (opt.bench) {
+      const r = await bench(browser, server.origin, opt)
+      console.log(JSON.stringify(r, null, 2))
+      return r.errors.length ? 1 : 0
+    }
     const runs = await Promise.all(opt.specs.map((_, i) => run(browser, server.origin, opt, i, L.tileW)))
     const page = await browser.newPage()
     await page.goto(`${server.origin}/__blank`)
