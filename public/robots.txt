@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://psy-cad.com/sitemap.xml

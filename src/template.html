@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Psy-CAD: the engineering afterparty</title>
+<meta name="description" content="Music visualizer for engineers.">
+<link rel="canonical" href="https://psy-cad.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Psy-CAD">
+<meta property="og:url" content="https://psy-cad.com/">
+<meta property="og:title" content="Psy-CAD: the engineering afterparty">
+<meta property="og:description" content="Music visualizer for engineers.">
+<meta property="og:image" content="https://psy-cad.com/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Glowing blue and magenta circuit board traces rushing past the camera, with streaks of light and the word PSY-CAD in the corner.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:creator" content="@nplaninsek">
+<meta name="twitter:title" content="Psy-CAD: the engineering afterparty">
+<meta name="twitter:description" content="Music visualizer for engineers.">
+<meta name="twitter:image" content="https://psy-cad.com/og.png">
+<meta name="twitter:image:alt" content="Glowing blue and magenta circuit board traces rushing past the camera, with streaks of light and the word PSY-CAD in the corner.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "Psy-CAD",
+  "url": "https://psy-cad.com/",
+  "description": "Music visualizer for engineers.",
+  "image": "https://psy-cad.com/og.png",
+  "applicationCategory": "MultimediaApplication",
+  "operatingSystem": "Any",
+  "browserRequirements": "Requires JavaScript and WebGL2",
+  "isAccessibleForFree": true,
+  "license": "https://spdx.org/licenses/MIT.html",
+  "accessibilityHazard": "flashing",
+  "author": {
+    "@type": "Person",
+    "name": "Nejc Planinšek",
+    "url": "https://github.com/nplan",
+    "sameAs": "https://x.com/nplaninsek"
+  },
+  "isBasedOn": [
+    {
+      "@type": "SoftwareSourceCode",
+      "name": "Psy-CAD source code",
+      "codeRepository": "https://github.com/nplan/psy-cad",
+      "license": "https://spdx.org/licenses/MIT.html"
+    },
+    {
+      "@type": "CreativeWork",
+      "name": "CERN WREN-V circuit board",
+      "url": "https://github.com/KiCad/kicad-source-mirror/tree/master/demos/vme-wren",
+      "license": "https://spdx.org/licenses/CERN-OHL-W-2.0.html"
+    },
+    {
+      "@type": "CreativeWork",
+      "name": "REXUS FENRIR Sounding Rocket Experiment Module (V31)",
+      "creator": {"@type": "Organization", "name": "Project FENRIR"},
+      "url": "https://gitlab.com/project-fenrir/fenrir-cad",
+      "license": "https://spdx.org/licenses/CERN-OHL-P-2.0.html"
+    }
+  ]
+}
+</script>
+<!-- Psy-CAD software: Copyright (c) 2026 Nejc Planinšek, MIT License. Bundles fflate (MIT). The CAD models are licensed separately
+     under CERN-OHL. See LICENSE and NOTICE in https://github.com/nplan/psy-cad -->
+<!-- Edit this JSON to change the defaults (same format as Dev panel "Copy JSON"). -->
+<script type="application/json" id="pcbviz-config">
+{}
+</script>
+<style>
+  :root{
+    --accent:#e04ee8; --accent2:#ff4fc1;
+    --ink:#ffffff; --ink2:rgba(255,255,255,.62);
+    --glass-tint:255,255,255; --shadow:0,0,0;
+    --ease:cubic-bezier(.2,.9,.25,1.05); --ease2:cubic-bezier(.3,.7,.2,1);
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+  [hidden]{display:none!important}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;color:var(--ink)}
+  body{font-family:-apple-system,"SF Pro Display","SF Pro Text",Inter,system-ui,sans-serif}
+  body.idle{cursor:none}
+  canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block;background:#000;z-index:0}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+
+  #toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);padding:8px 16px;border-radius:999px;
+    font:500 12px/1.3 -apple-system,system-ui,sans-serif;letter-spacing:.01em;
+    background:rgba(10,10,20,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    border:1px solid rgba(255,255,255,.18);color:#fff;opacity:0;transition:opacity .35s;pointer-events:none;z-index:9;width:max-content;max-width:min(88vw,640px);text-align:center}
+  #toast.show{opacity:1}
+
+  #hint{position:fixed;left:50%;top:18px;transform:translate(-50%,-6px);padding:7px 15px;border-radius:999px;
+    font-size:12px;font-weight:500;color:rgba(255,255,255,.86);background:rgba(16,18,32,.5);
+    backdrop-filter:blur(14px) saturate(1.6);-webkit-backdrop-filter:blur(14px) saturate(1.6);border:1px solid rgba(255,255,255,.16);
+    opacity:0;visibility:hidden;transition:opacity .6s,transform .6s var(--ease2),visibility 0s .6s;z-index:7}
+  #hint.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition-delay:0s}
+  #hint:hover{background:rgba(34,38,64,.7);color:#fff}
+  body.hidden #hint{display:none}
+
+  #loader{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);font:500 11px/1.6 ui-monospace,Menlo,monospace;
+    letter-spacing:.28em;color:#8ee8ff;text-shadow:0 0 14px rgba(0,195,255,.8);
+    opacity:0;transition:opacity .3s;pointer-events:none;z-index:8;text-align:center}
+  #loader.show{opacity:.92}
+
+  #drop{position:fixed;inset:14px;border:1px dashed rgba(80,220,255,.55);border-radius:22px;display:none;align-items:center;justify-content:center;
+    font:500 13px/2 ui-monospace,Menlo,monospace;letter-spacing:.22em;color:#8ee8ff;background:rgba(6,10,24,.48);
+    backdrop-filter:blur(6px);pointer-events:none;z-index:11;text-align:center}
+  body.dragging #drop{display:flex}
+
+  /* ---- Liquid-glass material (reused from PR #4 reference) ---- */
+  .glass{position:relative;isolation:isolate;
+    background:linear-gradient(180deg,rgba(var(--glass-tint),.18),rgba(var(--glass-tint),.06) 58%,rgba(var(--glass-tint),.11));
+    -webkit-backdrop-filter:blur(18px) saturate(1.85) brightness(1.06);
+    backdrop-filter:blur(18px) saturate(1.85) brightness(1.06);
+    box-shadow:0 18px 40px -14px rgba(var(--shadow),.6),0 3px 10px -2px rgba(var(--shadow),.32),
+      inset 0 1px 1px rgba(255,255,255,.55),inset 0 -1px 1px rgba(255,255,255,.14),inset 0 0 0 .5px rgba(255,255,255,.24),
+      inset 0 10px 18px -12px rgba(255,255,255,.35)}
+  .glass.thick{-webkit-backdrop-filter:blur(24px) saturate(1.9) brightness(1.04);backdrop-filter:blur(24px) saturate(1.9) brightness(1.04);
+    background:linear-gradient(180deg,rgba(14,16,28,.76),rgba(10,12,22,.68))}
+  .glass::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.15px;pointer-events:none;z-index:2;
+    background:linear-gradient(155deg,rgba(255,255,255,.85),rgba(255,255,255,.16) 24%,rgba(255,255,255,0) 46%,rgba(255,255,255,0) 64%,rgba(255,255,255,.28) 86%,rgba(255,255,255,.55));
+    -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+  .glass::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:1;
+    background:radial-gradient(120% 70% at 18% -20%,rgba(255,255,255,.26),transparent 52%),
+      radial-gradient(80% 60% at 100% 130%,rgba(255,43,214,.16),transparent 62%)}
+  .glass>*{position:relative;z-index:3}
+
+  /* ---- Bottom-center dock: three separate floating liquid-glass pills + fullscreen ---- */
+  #dock{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:6;
+    display:flex;align-items:center;gap:10px;
+    transition:opacity .55s var(--ease2),transform .55s var(--ease2)}
+  body.idle #dock, body.hidden #dock{opacity:0;pointer-events:none;transform:translate(-50%,18px) scale(.97)}
+  body.hidden #dock *{pointer-events:none!important}
+
+  .pill{position:relative;height:48px;border-radius:999px;display:flex;align-items:center}
+  .pill-bg{position:absolute;inset:0;border-radius:999px;pointer-events:none;transition:background .22s;
+    background:linear-gradient(180deg,rgba(16,18,32,.48),rgba(10,12,24,.36) 58%,rgba(14,16,30,.44))}
+  .pill:hover .pill-bg,.pill.open .pill-bg{background:linear-gradient(180deg,rgba(26,30,52,.56),rgba(16,20,38,.44) 58%,rgba(22,26,46,.52))}
+  .pill-btn{position:relative;z-index:3;height:48px;padding:0 16px 0 14px;border-radius:999px;
+    display:flex;align-items:center;gap:8px;font-size:14px;font-weight:500;color:var(--ink);white-space:nowrap}
+  .pill-fs{width:48px;justify-content:center}
+  .pill-fs .pill-btn{width:48px;padding:0;justify-content:center}
+  .pill-int{gap:12px;padding:0 18px 0 16px;font-size:14px;font-weight:500;cursor:pointer}
+  .pill-int>span,.pill-int>input{position:relative;z-index:3}
+  .pill-int input{appearance:none;-webkit-appearance:none;width:132px;height:22px;margin:0;background:none;cursor:pointer}
+  .pill-int input::-webkit-slider-runnable-track{height:5px;border-radius:99px;
+    background:linear-gradient(90deg,var(--accent2) var(--fill,50%),rgba(255,255,255,.24) var(--fill,50%))}
+  .pill-int input::-webkit-slider-thumb{-webkit-appearance:none;width:17px;height:17px;margin-top:-6px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.5)}
+  .pill-int input::-moz-range-track{height:5px;border-radius:99px;background:rgba(255,255,255,.24)}
+  .pill-int input::-moz-range-progress{height:5px;border-radius:99px;background:var(--accent2)}
+  .pill-int input::-moz-range-thumb{width:17px;height:17px;border:0;border-radius:50%;background:#fff}
+  @media (max-width:900px){.pill-int>span{display:none} .pill-int input{width:84px}}
+
+  .dd-menu{position:absolute;bottom:58px;left:50%;translate:-50% 0;min-width:224px;max-height:74vh;overflow-y:auto;border-radius:20px;padding:6px;
+    opacity:0;pointer-events:none;transform:scale(.94) translateY(8px);transform-origin:50% 100%;
+    transition:opacity .2s,transform .28s var(--ease);z-index:20}
+  .pill.open .dd-menu{opacity:1;pointer-events:auto;transform:none}
+  .opt{display:flex;align-items:center;gap:10px;width:100%;height:36px;padding:0 12px;border-radius:12px;font-size:13.5px;color:var(--ink);text-align:left;transition:background .15s}
+  .opt:hover{background:rgba(255,255,255,.12)}
+  .opt.sel{background:rgba(255,255,255,.16)}
+  .opt .check{margin-left:auto;width:15px;height:15px;opacity:0;flex:none}
+  .opt.sel .check{opacity:1}
+  .tag{font-style:normal;font-size:10px;font-weight:500;letter-spacing:.02em;color:var(--accent2);flex:none}
+  .opt .tag{margin-left:auto}
+  .opt .tag+.check{display:none}
+  .opt-row{display:flex;align-items:center;gap:4px}
+  .opt-row .opt{flex:1;width:auto}
+  .inc{width:34px;height:34px;flex:none;border-radius:11px;display:flex;align-items:center;justify-content:center;opacity:.28;transition:opacity .15s,background .15s}
+  .inc .ico{width:15px;height:15px}
+  .inc:hover{background:rgba(255,255,255,.12);opacity:.8}
+  .inc.on{opacity:1;color:var(--accent2)}
+  .opt-sw{height:48px}
+  .opt-sw small{display:block;margin-top:1px;font-size:11px;opacity:.62}
+  .sw{margin-left:auto;flex:none;width:32px;height:19px;border-radius:99px;background:rgba(255,255,255,.22);position:relative;transition:background .2s}
+  .sw::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:transform .2s var(--ease2)}
+  .opt-sw[aria-checked=true] .sw{background:var(--accent2)}
+  .opt-sw[aria-checked=true] .sw::after{transform:translateX(13px)}
+  .cyc{width:13px;height:13px;opacity:.8}
+  .menu-div{height:1px;background:rgba(255,255,255,.14);margin:5px 8px}
+  .menu-lbl{padding:4px 12px 2px;font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:rgba(200,224,255,.52)}
+
+  /* Credits: a smaller, quieter button, and a panel that opens like the menus */
+  .pill-info,.pill-info .pill-btn{width:34px;height:34px;padding:0;justify-content:center}
+  .pill-info .pill-btn{opacity:.6;transition:opacity .15s}
+  .pill-info:hover .pill-btn,.pill-info.open .pill-btn,.pill-info .pill-btn:focus-visible{opacity:1}
+  .info{left:auto;right:0;bottom:51px;translate:none;width:348px;max-width:calc(100vw - 32px);padding:18px 20px 16px;transform-origin:96% 100%;
+    visibility:hidden;outline:none;font-size:12.5px;line-height:1.5;color:rgba(255,255,255,.72);cursor:default;transition:opacity .2s,transform .28s var(--ease),visibility 0s .2s}
+  .pill.open .info{visibility:visible;transition-delay:0s}
+  .info h2{margin:0 0 2px;font-size:15px;font-weight:600;color:#fff}
+  .info h3{margin:12px 0 1px;font-size:12.5px;font-weight:600;color:#fff}
+  .info p{margin:0}
+  .info a{color:var(--accent2);text-decoration:none;white-space:nowrap}
+  .info a:hover,.info a:focus-visible{text-decoration:underline}
+  .info .repo{margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.14)}
+  /* Narrow screens: the dock wraps, so every button can be reached. Its transform makes it the frame of the fixed panel. */
+  @media (max-width:760px){#dock{flex-wrap:wrap;justify-content:center;width:calc(100vw - 16px)}
+    .info{position:fixed;left:0;right:0;margin:0 auto;bottom:calc(100% + 10px);transform-origin:50% 100%}}
+
+  .ico{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+  .chev{width:13px;height:13px;opacity:.72;stroke-width:2.2;transition:transform .32s var(--ease)}
+  .pill.open .chev{transform:rotate(180deg)}
+  .dots3{display:inline-flex;flex:none}
+  .dots3 i{width:13px;height:13px;border-radius:50%;margin-left:-4px;box-shadow:0 0 0 1.4px rgba(255,255,255,.55)}
+  .dots3 i:first-child{margin-left:0}
+  .live{width:7px;height:7px;border-radius:50%;background:#6bff95;box-shadow:0 0 10px #6bff95;flex:none}
+  .live.off{background:rgba(255,255,255,.32);box-shadow:none}
+
+  /* ---- No music yet: the sound button glows in the colours of the scheme, breathes and sends out
+     a ring. Only opacity and transform move, so it costs no repaint. */
+  .beacon{display:none}
+  .invite .beacon,.invite .beacon::before,.invite .beacon::after{position:absolute;inset:0;border-radius:999px;pointer-events:none}
+  .invite .beacon{display:block}
+  .invite .beacon::before,.invite .beacon::after{content:""}
+  .invite .beacon::before{inset:-2px;background:linear-gradient(100deg,var(--accent),var(--accent2));
+    box-shadow:0 0 16px 1px var(--accent2),0 0 44px 6px var(--accent);animation:breathe 1.9s ease-in-out infinite}
+  .invite .beacon::after{border:2px solid var(--accent2);opacity:0;animation:ring 1.9s ease-out infinite}
+  .invite .pill-btn{font-weight:600;text-shadow:0 1px 6px rgba(0,0,0,.55)}
+  .invite .note{animation:sway 1.9s ease-in-out infinite;transform-origin:50% 80%}
+  .invite.open .beacon::after,.invite.open .note,body.hidden .beacon::before,body.hidden .beacon::after,body.hidden .note{animation:none}
+  @keyframes breathe{0%,100%{opacity:.5;transform:scale(1)}40%{opacity:1;transform:scale(1.035,1.09)}}
+  @keyframes ring{0%,30%{opacity:0;transform:scale(1)}40%{opacity:.85}100%{opacity:0;transform:scale(1.3,1.95)}}
+  @keyframes sway{0%,100%{transform:rotate(-9deg)}40%{transform:rotate(11deg) scale(1.14)}}
+  @media (prefers-reduced-motion:reduce){
+    .invite .beacon::before{animation:none;opacity:.85} .invite .beacon::after,.invite .note{animation:none}}
+
+  /* ---- Dev Tuning Panel (P or ?dev=1) ---- */
+  #panel{position:fixed;top:0;right:0;bottom:0;width:368px;max-width:94vw;transform:translateX(105%);
+    transition:transform .34s var(--ease2);z-index:10;
+    background:rgba(7,9,18,.88);backdrop-filter:blur(22px) saturate(1.4);-webkit-backdrop-filter:blur(22px) saturate(1.4);
+    border-left:1px solid rgba(150,185,255,.16);box-shadow:-16px 0 48px rgba(0,0,0,.55);
+    font:500 11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(220,235,255,.9);
+    overflow-y:auto;padding:14px 14px 42px}
+  body.panel #panel{transform:none}
+  .p-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid rgba(150,185,255,.14)}
+  .p-title{font-size:12px;font-weight:700;letter-spacing:.22em;color:var(--accent)}
+  .p-sub{font-size:10px;opacity:.52;margin-top:2px;letter-spacing:.03em}
+  .p-close{width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    border:1px solid rgba(150,185,255,.22);color:rgba(220,235,255,.85)}
+  .p-close:hover{background:rgba(255,255,255,.1);color:#fff}
+
+  .p-meters{margin:10px 0;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(150,185,255,.12)}
+  .p-m-top{display:flex;justify-content:space-between;font-size:10px;letter-spacing:.14em;opacity:.82;margin-bottom:6px}
+  .p-m-perf{opacity:.62;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+  .p-m-mood{opacity:.9;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+  .p-swatch{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;margin:0 0 7px}
+  .p-swatch i{display:block;height:6px;border-radius:99px;background:rgba(255,255,255,.1)}
+  .p-section{margin:14px 0 4px}
+  .p-sec-h{margin:0 2px 2px;font-size:9px;letter-spacing:.3em;font-weight:600;opacity:.55}
+  .p-sub-h{margin:10px 0 6px;font-size:9px;letter-spacing:.2em;opacity:.6}
+  .p-bars{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+  .p-bars label{display:flex;align-items:center;gap:4px;font-size:9px;opacity:.75}
+  .p-bars i{flex:1;height:5px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden;display:block}
+  .p-bars b{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:99px;transition:width .06s linear}
+
+  .p-card, .p-group{margin:10px 0;padding:10px 11px;border-radius:12px;background:rgba(255,255,255,.035);border:1px solid rgba(150,185,255,.12)}
+  .p-card h3{margin:0 0 8px;font-size:10px;letter-spacing:.22em;color:var(--accent2);font-weight:600}
+  .p-group summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
+    font-size:10px;letter-spacing:.2em;color:var(--accent);font-weight:600;user-select:none}
+  .p-group summary::-webkit-details-marker{display:none}
+  .p-group[open] summary{margin-bottom:8px}
+  .p-greset{width:22px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;
+    font-size:12px;color:rgba(200,225,255,.65);border:1px solid rgba(150,185,255,.18)}
+  .p-greset:hover{background:rgba(255,255,255,.1);color:#fff}
+
+  .p-row{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+  .p-row select,.p-row input[type=text]{flex:1;min-width:0;background:rgba(10,14,26,.9);color:#e4f0ff;
+    border:1px solid rgba(150,185,255,.22);border-radius:7px;padding:6px 8px;font:inherit}
+  .p-badge{padding:2px 6px;border-radius:99px;font-size:9px;letter-spacing:.08em;text-transform:uppercase;
+    background:rgba(255,43,214,.22);border:1px solid rgba(255,43,214,.45);color:#ffd0f5;flex:none}
+
+  .p-btns{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+  .p-btns button{flex:1 1 auto;padding:6px 8px;border-radius:7px;font-size:10px;letter-spacing:.06em;text-align:center;
+    background:rgba(255,255,255,.05);border:1px solid rgba(150,185,255,.22);color:rgba(225,240,255,.92);transition:background .15s,border-color .15s}
+  .p-btns button:hover:not(:disabled){background:rgba(120,170,255,.18);border-color:rgba(180,210,255,.4);color:#fff}
+  .p-btns button:disabled{opacity:.35;cursor:not-allowed}
+  .p-btns button.accent{background:linear-gradient(90deg,rgba(255,43,214,.28),rgba(0,229,255,.26));border-color:rgba(255,255,255,.28);color:#fff}
+  .p-json-bar{margin-top:8px;padding-top:8px;border-top:1px solid rgba(150,185,255,.1)}
+  .p-json-box{margin-top:8px}
+  .p-json-box textarea{width:100%;height:132px;resize:vertical;background:#050811;color:#a8f5e8;
+    border:1px solid rgba(120,185,255,.25);border-radius:8px;padding:8px;font:10px/1.35 ui-monospace,Menlo,monospace}
+
+  .p-field{display:flex;align-items:center;gap:8px;margin:5px 0}
+  .p-field span{width:96px;flex:none;opacity:.78}
+  .p-field select{flex:1;min-width:0;background:rgba(10,14,26,.9);color:#e4f0ff;border:1px solid rgba(150,185,255,.22);border-radius:6px;padding:5px 7px;font:inherit}
+
+  .p-srcs{display:flex;flex-direction:column;gap:4px}
+  .p-src{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border-radius:9px;text-align:left;
+    background:rgba(255,255,255,.04);border:1px solid rgba(150,185,255,.14);transition:background .15s,border-color .15s}
+  .p-src:hover{background:rgba(120,170,255,.14);border-color:rgba(180,210,255,.34)}
+  .p-src.on{border-color:var(--accent);background:rgba(224,78,232,.14)}
+  .p-src .ico{color:var(--accent)}
+  .p-src>span{flex:1;min-width:0}
+  .p-src b{display:block;font-weight:600;font-size:11px}
+  .p-src small{display:block;margin-top:1px;font:400 10.5px/1.35 -apple-system,system-ui,sans-serif;opacity:.62}
+  .p-src.on .tag{color:#6bff95}
+  #pmSrc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #pmBpm{flex:none;margin-left:10px}
+
+  .p-knobs{display:flex;flex-direction:column;gap:4px}
+  .p-knob{display:flex;align-items:center;gap:8px}
+  .p-knob span{width:116px;flex:none;opacity:.84;font-size:10.5px}
+  .p-knob input[type=range]{flex:1;accent-color:var(--accent);height:4px;cursor:pointer}
+  .p-knob em{width:54px;text-align:right;font-style:normal;opacity:.68;font-size:10px;font-variant-numeric:tabular-nums}
+
+  .p-main .p-knob span{width:76px;font-size:12px;font-weight:700;letter-spacing:.06em;color:#fff;opacity:1}
+  .p-main .p-knob input[type=range]{height:8px}
+  .p-main .p-knob em{width:40px;font-size:12px;opacity:1}
+  .p-adv>summary{cursor:pointer;margin:12px 2px 4px;font-size:10px;letter-spacing:.2em;font-weight:600;color:var(--accent2);user-select:none}
+
+  .p-checks{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+  .p-checks .chk{display:flex;align-items:center;gap:6px;text-transform:capitalize;cursor:pointer}
+  .p-checks input{accent-color:var(--accent)}
+
+  #panel table{width:100%;border-collapse:collapse;font-size:10px}
+  #panel td{padding:3px 2px;border-bottom:1px solid rgba(150,185,255,.08);max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #panel td select{font:inherit;font-size:10px;padding:2px 4px;background:#0a0f1f;color:#d6ebff;border:1px solid rgba(150,185,255,.22);border-radius:5px}
+  .p-hint{opacity:.52;font-size:10px;margin:6px 0 0;line-height:1.45}
+
+  /* ---- Frame-time HUD (?dev=1) ---- */
+  #devHud{position:fixed;left:14px;top:14px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.72);z-index:5;pointer-events:none}
+  #devHud pre{margin:0 0 6px;font:500 11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:rgba(220,235,255,.9)}
+  #devHud canvas{position:static;width:300px;height:40px;background:none}
+  body.hidden #devHud{display:none}
+
+  input[type=file]{display:none}
+</style>
+</head>
+<body>
+<noscript>
+  <style>#dock,#panel{display:none!important}</style>
+  <div style="position:relative;z-index:1;max-width:36em;margin:0 auto;padding:18vh 24px 0;font-size:17px;line-height:1.6">
+    <h1>Psy-CAD</h1>
+    <p>Music visualizer for engineers.</p>
+    <p>It draws everything live, so it needs JavaScript and WebGL2. Turn on JavaScript and reload to take off. Heads up: it flashes with the beat.</p>
+    <p><a style="color:#8ee8ff" href="https://github.com/nplan/psy-cad">Psy-CAD on GitHub</a></p>
+  </div>
+</noscript>
+<canvas id="c"></canvas>
+<div id="toast" role="status"></div>
+<button id="hint" type="button"></button>
+<div id="loader"></div>
+<div id="dock" role="toolbar" aria-label="Psy-CAD controls">
+  <div class="pill" data-key="sound">
+    <i class="beacon"></i>
+    <div class="pill-bg glass" data-refract="24" data-bevel="16"></div>
+    <button class="pill-btn" aria-label="Sound source"></button>
+    <div class="dd-menu glass thick" data-refract="26"></div>
+  </div>
+  <div class="pill" data-key="cad">
+    <div class="pill-bg glass" data-refract="24" data-bevel="16"></div>
+    <button class="pill-btn" aria-label="CAD type"></button>
+    <div class="dd-menu glass thick" data-refract="26"></div>
+  </div>
+  <div class="pill" data-key="theme">
+    <div class="pill-bg glass" data-refract="24" data-bevel="16"></div>
+    <button class="pill-btn" aria-label="Colour scheme"></button>
+    <div class="dd-menu glass thick" data-refract="26"></div>
+  </div>
+  <label class="pill pill-int">
+    <div class="pill-bg glass" data-refract="24" data-bevel="16"></div>
+    <span>Intensity</span>
+    <input type="range" id="rIntensity" min="0" max="1" step="0.01" aria-label="Intensity">
+  </label>
+  <div class="pill pill-fs" id="bFs">
+    <div class="pill-bg glass" data-refract="24" data-bevel="16"></div>
+    <button class="pill-btn" aria-label="Fullscreen"></button>
+  </div>
+  <div class="pill pill-info" id="info">
+    <div class="pill-bg glass" data-refract="18" data-bevel="12"></div>
+    <button class="pill-btn" id="bInfo" aria-label="Credits and licences" title="Credits and licences" aria-haspopup="dialog" aria-expanded="false" aria-controls="infoPanel"></button>
+    <div class="dd-menu glass thick info" id="infoPanel" role="dialog" aria-labelledby="infoTitle" tabindex="-1" data-refract="26">
+      <h2 id="infoTitle">Psy-CAD</h2>
+      <p>The engineering afterparty.</p>
+      <p>Music visualizer for engineers.</p>
+      <h3>PCB</h3>
+      <p>CERN WREN-V, from the <a href="https://github.com/KiCad/kicad-source-mirror/tree/master/demos/vme-wren" target="_blank" rel="noopener">KiCad demos</a>. Licence: <a href="https://ohwr.org/cern_ohl_w_v2.txt" target="_blank" rel="noopener">CERN-OHL-W-2.0</a></p>
+      <h3>Mechanical and part drawings</h3>
+      <p>REXUS FENRIR experiment module V31, <a href="https://gitlab.com/project-fenrir/fenrir-cad" target="_blank" rel="noopener">Project FENRIR</a>, Luleå University of Technology. Licence: <a href="https://ohwr.org/cern_ohl_p_v2.txt" target="_blank" rel="noopener">CERN-OHL-P-2.0</a></p>
+      <p>Both designs were converted to line data for this app.</p>
+      <h3>Everything else</h3>
+      <p><span id="creditChip">Chip: original procedural layout, generated in the browser. </span>Schematics and electrical diagrams are illustrative originals. Spreadsheets and charts use made-up sample data. The code is Psy-CAD's own source and flight computer firmware written for this app.</p>
+      <p>All: the combined tour of all these worlds.</p>
+      <p class="repo"><a href="https://github.com/nplan/psy-cad" target="_blank" rel="noopener">Psy-CAD on GitHub</a></p>
+    </div>
+  </div>
+</div>
+
+<aside id="panel" aria-label="Dev tuning panel"></aside>
+
+<script>
+__BUNDLE__
+</script>
+</body>
+</html>

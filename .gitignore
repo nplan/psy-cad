@@ -1,0 +1,17 @@
+# Installed build tools
+tools/node_modules/
+
+# Local verification stills and scratch scripts
+preview.mp4
+preview-small.mp4
+shots/
+
+# Python bytecode (tools/bake-mech.py)
+__pycache__/
+*.pyc
+
+# Local / OS
+.DS_Store
+.wrangler/
+*.log
+test-audio/
