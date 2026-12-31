@@ -38,13 +38,20 @@ try {
   const all = SCHEMES.map(s => s.id)
   fs.mkdirSync(SHOTS, {recursive: true})
 
-  await step('the menu lists every scheme and the cycle switch', async () => {
+  await step('the menu lists every scheme and the cycle switch, on by default', async () => {
     await open('open=theme')
     assert.equal(await page.locator('.pill[data-key=theme] .opt[data-v]').count(), all.length)
-    assert.equal(await scheme('[data-cycle]').getAttribute('aria-checked'), 'false')
-    assert.equal(await scheme('[data-inc]').count(), 0)
+    assert.equal(await scheme('[data-cycle]').getAttribute('aria-checked'), 'true')
+    assert.equal(await scheme('[data-inc].on').count(), all.length)
     await page.waitForTimeout(500)
     await page.screenshot({path: path.join(SHOTS, 'schemes.png')})
+  })
+  await step('cycle off survives a reload', async () => {
+    await scheme('[data-cycle]').click()
+    assert.equal((await saved())[1], 'off')
+    await open('open=theme')
+    assert.equal(await scheme('[data-cycle]').getAttribute('aria-checked'), 'false')
+    assert.equal(await scheme('[data-inc]').count(), 0)
   })
   await step('cycle on: the menu stays open and every scheme can be left out', async () => {
     await scheme('[data-cycle]').click()
@@ -76,6 +83,17 @@ try {
     await page.evaluate(() => localStorage.setItem('psycad.v3.cfg', JSON.stringify({version: 12, palette: 'mood'})))
     await open('')
     await shown('neon')
+  })
+  await step('a v15 save turns the cycle on once; switched off after that, it stays off', async () => {
+    await page.evaluate(() => localStorage.setItem('psycad.v3.cfg', JSON.stringify({version: 15, palette: 'ice', schemeCycle: 'off', flySpeed: 1.2})))
+    await open('open=theme')
+    await shown('ice')
+    assert.equal(await scheme('[data-cycle]').getAttribute('aria-checked'), 'true')
+    assert.equal(await page.evaluate(() => window.__viz.cfg.flySpeed), 1.2)
+    await scheme('[data-cycle]').click()
+    await open('open=theme')
+    assert.equal(await scheme('[data-cycle]').getAttribute('aria-checked'), 'false')
+    assert.deepEqual((await saved()).slice(0, 2), ['ice', 'off'])
   })
   await step('credits: no text over the picture, a quiet button in the dock instead', async () => {
     await open('')

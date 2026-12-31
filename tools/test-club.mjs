@@ -48,7 +48,7 @@ for (const p of SCHEMES) {
 }
 check('there are at least 8 schemes; old palettes map to one', SCHEMES.length >= 8 && ['mood', 'club'].every(palette => sanitizeConfig({version: 12, palette}).palette === 'neon')
   && sanitizeConfig({version: 12, palette: 'ice'}).palette === 'ice' && sanitizeConfig({version: 13, palette: 'nope'}).palette === 'neon')
-check('cycle settings: off, 16 bars and all schemes by default; saved with presets; never fewer than two', DEFAULTS.schemeCycle === 'off' && DEFAULTS.cycleBars === 16 && DEFAULTS.cycleSet.length === SCHEMES.length
+check('cycle settings: on, 16 bars and all schemes by default; saved with presets; never fewer than two', DEFAULTS.schemeCycle === 'on' && DEFAULTS.cycleBars === 16 && DEFAULTS.cycleSet.length === SCHEMES.length
   && serializeConfig(sanitizeConfig({version: 13, schemeCycle: 'on', cycleSet: ['acid', 'ice', 'x']})).cycleSet.join() === 'ice,acid' && cleanCycle(['ice']).length === SCHEMES.length)
 check('Explode: an untouched old default moves to 0.2, a chosen value stays', DEFAULTS.mechExplode === 0.2 && sanitizeConfig({version: 12, mechExplode: 0.55}).mechExplode === 0.2 && sanitizeConfig({version: 12, mechExplode: 0.8}).mechExplode === 0.8)
 const w0 = washColors(SCHEMES[0].dark, SCHEMES[0].bright, 0), w1 = washColors(SCHEMES[0].dark, SCHEMES[0].bright, 5)

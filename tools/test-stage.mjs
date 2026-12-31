@@ -2,6 +2,7 @@
 // (src/stage.js, src/config.js).
 import assert from 'node:assert/strict'
 import {LOOKS, STAGE, TOUR_RIG, Stage, Tour, rigFor, sweepAt} from '../src/stage.js'
+import {SCHEMES} from '../src/schemes.js'
 import {CAD_TYPES, TOUR_TYPES, CHIP_ENABLED, ALL_KNOBS, CHOICES, CONFIG_VERSION, typeOfWorld, DEFAULTS, sanitizeConfig, serializeConfig, loadConfig, saveConfig} from '../src/config.js'
 
 const check = (name, fn) => { fn(); console.log('ok  stage: ' + name) }
@@ -140,6 +141,33 @@ check('a picked world is remembered, a default is not; links win', () => {
   assert.deepEqual(world(load()), ALL)
   assert(!('worldChosen' in serializeConfig(DEFAULTS)), 'not in presets or exports')
   assert(!('modeCycle' in load('?modeCycle=on&modeBars=8&modeSet=pcb,code')))
+  for (const k of ['document', 'localStorage', 'location']) delete globalThis[k]
+})
+check('Cycle schemes: on by default, older saves turn on once, then the choice is kept', () => {
+  const store = new Map(), KEY = 'psycad.v3.cfg'
+  globalThis.document = {getElementById: () => null}
+  globalThis.localStorage = {getItem: k => store.has(k) ? store.get(k) : null, setItem: (k, v) => store.set(k, v)}
+  const load = (search = '') => { globalThis.location = {search}; return loadConfig() }
+  const old = o => store.set(KEY, JSON.stringify({...serializeConfig({...DEFAULTS, ...o}, {local: true}), version: 15}))
+  assert.equal(CONFIG_VERSION, 16)
+  assert.equal(load().schemeCycle, 'on')
+  // Everything else in a v15 save is kept.
+  const mine = {palette: 'acid', cadType: 'code', sampleId: 'code', worldChosen: true, audioSource: 'mic', audioDevice: 'x', fpsCap: '120', cycleBars: 32, flySpeed: 1.2, clubIntensity: 0.8,
+    layers: {...DEFAULTS.layers, silk: false}}
+  old({...mine, schemeCycle: 'off'})
+  assert.deepEqual(load(), {...DEFAULTS, ...mine, schemeCycle: 'on'})
+  assert.equal(load('?schemeCycle=off').schemeCycle, 'off', 'a link wins')
+  // Switched off after the migration: stays off.
+  saveConfig({...load(), schemeCycle: 'off'})
+  assert.deepEqual(load(), {...DEFAULTS, ...mine, schemeCycle: 'off'})
+  saveConfig(load())
+  assert.equal(load().schemeCycle, 'off')
+  // Schemes left out: the cycle was used before it was switched off.
+  const part = SCHEMES.slice(2).map(s => s.id)
+  for (const schemeCycle of ['off', 'on']) {
+    old({schemeCycle, cycleSet: part})
+    assert.deepEqual([load().schemeCycle, load().cycleSet], [schemeCycle, part])
+  }
   for (const k of ['document', 'localStorage', 'location']) delete globalThis[k]
 })
 console.log('stage: all passed\n')

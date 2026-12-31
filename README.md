@@ -81,7 +81,7 @@ To test the feature maths without a browser, run `node tools/test-features.mjs` 
 
 Eight schemes in `src/schemes.js`: Neon (default), Synthwave, Ice, Infrared, Acid, Gerber, Goldfinger and Ultraviolet. Each has a bright state with at least two clearly different tones, and a dark state in a deep tone of its own. Pick one in the dock, or with `?palette=acid`.
 
-*Cycle schemes*, at the bottom of the same menu, moves on to the next scheme on every drop and every 16 bars (*Colour schemes → Cycle every*, 4 to 64), with a short crossfade. The round button next to each scheme takes it in or out of the cycle. Picking a scheme by hand keeps it for a full round. In a link: `?schemeCycle=on&cycleBars=8&cycleSet=neon,ice,acid`.
+*Cycle schemes*, at the bottom of the same menu and on by default, moves on to the next scheme on every drop and every 16 bars (*Colour schemes → Cycle every*, 4 to 64), with a short crossfade. The round button next to each scheme takes it in or out of the cycle. Picking a scheme by hand keeps it for a full round. In a link: `?schemeCycle=on&cycleBars=8&cycleSet=neon,ice,acid`, or `?palette=acid&schemeCycle=off` to stay in one scheme.
 
 ### Club style
 
@@ -147,12 +147,12 @@ The knobs:
     - *Bling*: overall amount, signals, glitter, light streaks, fog, blur.
     - *Colour*: energy glow (how much livelier music raises the line glow), idle drift, colour phase.
 - **General**
-  - *Colour schemes*: cycle schemes, bars per scheme.
+  - *Colour schemes*: cycle schemes (default On), bars per scheme.
   - *Flight*: speed, idle speed (0 = stop, 100% = no slowdown), idle ease (seconds), field of view, fog, sway, roll.
   - *Look*: line width, glow, exposure, saturation, bloom, trails, trail tint, colour fringe, grain, vignette.
   - *Performance*: FPS cap (60, 120 or Off; default 60). It belongs to this browser, not to presets.
 
-Saved settings and presets are migrated when they load (config v15):
+Saved settings and presets are migrated when they load (config v16):
 
 - The Mood style becomes Club, and an untouched Club wash of 1.0 (the old default) becomes 0.5.
 - The retired Bass, Mid and High react knobs become *Band react* (their average).
@@ -163,6 +163,7 @@ Saved settings and presets are migrated when they load (config v15):
 - The old Tables cursor-speed knob is gone, along with the cursor.
 - The retired Voron and NeoRacer models (`mech-voron`, `mech-neoracer`, also in `?world=` and `?sample=`) open the FENRIR world. The old lane width, turntable and explode values reset once, because those knobs now mean corridor width, roll and parting strength.
 - A saved PCB world becomes All once: PCB was the old default and was saved without being picked. Other saved worlds stay.
+- *Cycle schemes* turns on once: off was the old default and was saved without being picked. It stays off if schemes had been left out of the cycle, which shows that it was used. After that your own choice is kept.
 - *Cycle modes* is gone. `modeCycle`, `modeBars` and `modeSet` are ignored in saves and links.
 - Keys with no new home are dropped.
 

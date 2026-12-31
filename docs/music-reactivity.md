@@ -97,7 +97,7 @@ Speed, sway, bank, field of view and the camera path never follow the beat or th
 | `clubWash` | Club wash | 0–1 | 0.5 |
 | `clubStrobe` | Drop strobe | 0–1 | 0.2 |
 | `palette` | Scheme | an id from `src/schemes.js` | `neon` |
-| `schemeCycle` | Cycle schemes | `off`, `on` | `off` |
+| `schemeCycle` | Cycle schemes | `off`, `on` | `on` |
 | `cycleBars` | Cycle every | 4–64 bars | 16 |
 
 ## Known limits

@@ -41,7 +41,7 @@ export const CHOICES = [
   // Club is the only style. Any other value, such as ?reactivityStyle=mood in an old link, means Club.
   {key: 'reactivityStyle', alias: 'musicStyle', group: 'style', label: 'Reactivity', def: 'club', hidden: true,
     options: [{id: 'club', name: 'Club (kick-locked)'}]},
-  {key: 'schemeCycle', group: 'scheme', label: 'Cycle schemes', def: 'off',
+  {key: 'schemeCycle', group: 'scheme', label: 'Cycle schemes', def: 'on',
     options: [{id: 'off', name: 'Off'}, {id: 'on', name: 'On'}],
     hint: 'Move on to the next scheme on every drop and every few bars. The dock menu picks which ones take part'},
   {key: 'fpsCap', group: 'perf', label: 'FPS cap', def: '60', local: true,
@@ -305,7 +305,9 @@ export const KNOB_BY_KEY = Object.fromEntries(ALL_KNOBS.map(k => [k.key, k]))
 // v15: All is the default world. Older saves hold PCB whether it was picked or not, so PCB becomes
 //      All once; every other world stays. From here on 'worldChosen' tells the two apart. Chip is
 //      off, and Cycle modes (modeCycle, modeBars, modeSet) is gone.
-export const CONFIG_VERSION = 15
+// v16: Cycle schemes is on by default. Older saves hold 'off' whether it was picked or not, so it turns
+//      on once. Only a cycle with schemes left out shows that it was used and switched off: that stays.
+export const CONFIG_VERSION = 16
 
 /** Retired mechanical sample ids (and URL shorthands) that now open the FENRIR world. */
 export const MECH_SAMPLE = 'mech-fenrir'
@@ -482,6 +484,8 @@ function migrateRaw(raw) {
     if (src.cadType === 'pcb3d') { delete src.cadType; delete src.sampleId }
     src.worldChosen = CAD_TYPES.some(c => c.id === src.cadType)
   }
+  // The schemes can only be left out while the cycle is on, so a full set means 'off' was just the default.
+  if (ver < 16 && src.schemeCycle === 'off' && cleanCycle(src.cycleSet).length === SCHEMES.length) delete src.schemeCycle
   if (!CHIP_ENABLED && src.cadType === 'chip') src.worldChosen = false
   // A default that was saved along with everything else follows the default. Without the key (an
   // exported or embedded config) the world counts as meant.
